@@ -332,6 +332,9 @@ identity. A stratified panel is only a screen.
   and coverage losses fail. Its baseline CSV uses frozen verdicts and
   `baseline_seconds` from `tests/suites/benchmarks/regress-expected.tsv`.
   The binary serves near-cap remeasurement only.
+  When the build defaults include count and OxiDD parity, the gate checks
+  `amba_gr_pb_2_pe_` for REALIZABLE and `arbiter_with_cancel_pb_9_pe_` for a
+  REALIZABLE count win with the default arms in separate 8 GiB scopes.
 - G2, Posets proxy: `benchmarking/posets-microbench.sh` (advisory).
 - G2s, solver-profile proxy:
   `benchmarking/solver-profile-gate.sh --rule optimization BASELINE-BIN CANDIDATE-BIN`.

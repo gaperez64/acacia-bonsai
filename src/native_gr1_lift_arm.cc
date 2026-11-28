@@ -81,7 +81,7 @@ namespace acacia {
     if (!native_limit_address_space (arm))
       return EXIT_CODE_UNKNOWN;
     const uint64_t construction_started_ns = phase_clock (CLOCK_MONOTONIC);
-    const auto budget = native_construction_budget (args.arms ? args.arms->size () : 1);
+    const auto budget = native_construction_budget (args.construction_workers);
     TlsfGr1LiftStats stats {};
     TlsfGr1LiftOptions options {};
     options.max_predicate_arity = args.lift_max_predicate_arity;

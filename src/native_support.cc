@@ -139,6 +139,7 @@ namespace acacia {
   }
 
   TlsfGr1ConstructionBudget native_construction_budget (size_t arm_count) {
+    legacy_phase budgeting ("native_construction_budget");
     constexpr uint64_t address_cap = uint64_t {8} * 1024 * 1024 * 1024;
     uint64_t invocation_limit = address_cap;
     // cgroup v2 exposes the current scope's path, not its memory.max at the
@@ -172,6 +173,7 @@ namespace acacia {
     budget.max_total_states = 10000;
     budget.max_total_edges = 150000;
     budget.max_rss_bytes = invocation_limit / std::max<size_t> (1, arm_count) / 2;
+    legacy_count ("max_rss_bytes", budget.max_rss_bytes);
     return budget;
   }
 
