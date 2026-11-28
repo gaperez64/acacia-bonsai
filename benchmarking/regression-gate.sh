@@ -87,15 +87,19 @@ default_arms=$(python3 -s -c '
 import sys
 sys.path.insert(0, sys.argv[1])
 from benchlib import build_option
-print(build_option(sys.argv[2], "acacia_default_arms") or "")
+arms = build_option(sys.argv[2], "acacia_default_arms") or ""
+print(",".join(arm.strip() for arm in arms.split(",")))
 ' "$repo_root/benchmarking" "$build_dir")
 if [[ ,$default_arms, == *,both:symcount:spot,* && ,$default_arms, == *,both:parity:oxidd,* ]]; then
   while read -r instance verdict winner; do
     trace="$scratch/$instance"
     mkdir "$trace"
-    if [[ -z $tlsf_corpus_dir ]] || ! observed=$(systemd-run --user --scope -q \
-      --unit="acacia-bonsai-test-$$-$instance" \
-      -p MemoryMax=8G -p MemorySwapMax=0 -p RuntimeMaxSec=70s \
+    scope=()
+    if (( test_cgroup )); then
+      scope=(systemd-run --user --scope -q --unit="acacia-bonsai-test-$$-$instance"
+        -p MemoryMax=8G -p MemorySwapMax=0 -p RuntimeMaxSec=70s)
+    fi
+    if [[ -z $tlsf_corpus_dir ]] || ! observed=$("${scope[@]}" \
       env ACACIA_PHASE_RECORDS="$trace" timeout -k 2s 60s \
       "$build_dir/src/acacia-bonsai" -T "$tlsf_corpus_dir/$instance.tlsf") ||
       [[ $observed != "$verdict" ]]; then
