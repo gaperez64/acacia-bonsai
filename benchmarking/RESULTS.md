@@ -2,6 +2,28 @@
 
 [Measurement protocol](README.md) and [evidence index](evidence-index.tsv).
 
+## 2026-11-28: Master after #471 leads every series at 17, 60 and 120 s, with four losses against the RC
+
+Archive `final-20261128`. Master 4866d6b1 (default arms, Spot 2.16.3) ran all 1,524 SYNTCOMP26
+inputs in the final-20261120 regime (8G, serial, staged caps), against that archive's series.
+
+| Cap | Master | v2.10.0 RC | SemML | ltlsynt 2.16 | Acacia v1 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 17 s | **1,411** (PAR-2 4,536 s) | 1,379 (5,750 s) | 1,274 | 1,264 | 812 |
+| 60 s | **1,424** (13,168 s) | 1,399 (16,515 s) | 1,333 | 1,290 | 854 |
+| 120 s | **1,427** (24,731 s) | 1,404 (30,753 s) | 1,352 | — | — |
+
+Against the RC there are no verdict conflicts. At 17 s master gains 35 inputs: 16 in count-arm
+families (simple, prioritized and full encoded arbiters, arbiter and arbiter_with_cancel), and
+ltl2dba_theta (5), collector (11) and load_balancer (3). It loses 3, and 4 at 60 and 120 s:
+amba_decomposed_arbiter n=9, amba_gr n=2, robot_grid 6x6 and lift_gr1+ n=7, which the RC decided in
+5 to 32 s, three of them through both:parity:oxidd. All four decide with the same binary when
+both:symcount:spot is dropped from the default arms, and amba_gr n=2 still decides with six arms
+under a 6.86G scope, so the per-arm memory share is not the cause. The count arm wins 45 of the
+1,411 decisions at 17 s. Reading the archived series with `acacia-evidence.py fetch` fails its
+provenance check, because the final-20261120 row lists 20ad6ec7,6a2586a while the archive records
+91ba1917; its sha256 matches, so the series were read from the verified tarball.
+
 ## 2026-11-28: One common guard lets the count arm decide the prioritized encoded arbiters (#471)
 
 Archive `guard471-gate-20261128`. When the count arm's existing classification declines, it
