@@ -125,7 +125,13 @@ namespace acacia {
         budget.construction.deadline_mono_ns =
             deadline_mono_ns ? std::min (deadline, deadline_mono_ns) : deadline;
         config.deadline_mono_ns = budget.construction.deadline_mono_ns;
-        const auto share = obligation::rss_share (args.construction_workers);
+        size_t workers = args.arms ? args.arms->size () : 1;
+        // Count shares the scoped RSS guard without consuming a construction share.
+        if (args.arms && args.parity_memory_share == obligation::memory_share::headroom &&
+            obligation::scope_memory ("memory.max"))
+          workers -= std::ranges::count (*args.arms, portfolio_arm_kind::symcount,
+                                        &portfolio_arm::kind);
+        const auto share = obligation::rss_share (workers);
         // Reserve 1/8 for solving; the worker RSS cap covers overlapping C/BDD/import storage.
         budget.construction.max_host_bytes = budget.import_bytes =
             std::max<uint64_t> (1, share - share / 8);

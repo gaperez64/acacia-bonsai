@@ -630,7 +630,7 @@ namespace {
                                                                   : arg_values.synth_fname,
         arg_values.objective.metadata, provider, arg_values.candidate, arg_values.equivariance,
         deadline_mono_ns, arg_values.tlsf_sha256, arg_values.weakening, eligibility_channel,
-        arg_values.construction_workers, restrictions, arg_values.aiger_mode);
+        arg_values.arms->size (), restrictions, arg_values.aiger_mode);
     if (res && g_synthesis)
       acacia::synthesis::await_selection (arm.unreal ? EXIT_CODE_UNREAL : EXIT_CODE_REAL);
     verb_do (1, vout << "returning " << res << "\n");
@@ -1562,12 +1562,6 @@ int main (int argc, char** argv) {
   const bool helper_requested = std::erase_if (*arg_values.arms, [] (const auto& arm) {
     return arm.kind == portfolio_arm_kind::obligation;
   }) != 0;
-  arg_values.construction_workers = arg_values.arms->size ();
-  // Preserve the construction share when count joins the scoped RSS guard.
-  if (arg_values.parity_memory_share == acacia::obligation::memory_share::headroom &&
-      acacia::obligation::scope_memory ("memory.max"))
-    arg_values.construction_workers -=
-        std::ranges::count (*arg_values.arms, portfolio_arm_kind::symcount, &portfolio_arm::kind);
   const size_t worker_slots = arg_values.arms->size () + size_t (helper_requested);
   g_child_pids = new pid_t[worker_slots];
   g_child_interrupted = new sig_atomic_t[worker_slots] {};
