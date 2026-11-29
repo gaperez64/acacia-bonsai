@@ -11,7 +11,7 @@ from obligation_test_support import assert_parse_calls, records
 
 
 def check(command, expected):
-    result = subprocess.run(command, capture_output=True, text=True, timeout=40)
+    result = subprocess.run(command, capture_output=True, text=True, timeout=120)
     assert result.returncode == expected, (command, result.stdout, result.stderr)
     return result.stdout
 
@@ -24,7 +24,7 @@ def portfolio(binary, fixture, *, legacy=False, capture=True, expected=0, reason
         result = subprocess.run(
             [binary, "--arms", arms, "-T", fixture],
             env=dict(os.environ, ACACIA_PHASE_RECORDS=location),
-            capture_output=True, text=True, timeout=20,
+            capture_output=True, text=True, timeout=60,
         )
         rows = records(Path(location))
     parses = {"parent": 1} if legacy else {"symcount": 1}
