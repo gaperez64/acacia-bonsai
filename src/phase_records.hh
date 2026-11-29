@@ -548,10 +548,12 @@ namespace acacia {
         record.stage, escaped_reason, record.r_prepass ? "true" : "false",
         record.equivariance ? "true" : "false", outcome, context,
         (unsigned long long) phase_clock (CLOCK_MONOTONIC), record.dropped, telemetry);
-    if (n > 0 && size_t (n) < sizeof line)
-      phase_records_send (line, size_t (n));
-    else
+    if (n <= 0 || size_t (n) >= sizeof line)
       phase_records_drop ();
+    else if (std::strcmp (event, "parent_winner") == 0)
+      phase_records_final (line, size_t (n));
+    else
+      phase_records_send (line, size_t (n));
   }
   inline void weakening_event (worker_record& record, const char* event,
                                const char* fields) noexcept {

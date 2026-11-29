@@ -2,6 +2,24 @@
 
 [Measurement protocol](README.md) and [evidence index](evidence-index.tsv).
 
+## 2026-11-29: The count arm no longer shrinks the parity DPA construction budget
+
+Archives `share2-gate-20261129` (landed) and `share-gate-20261128` (rejected wider variant). Under
+the default scoped headroom policy, src/parity_arm.cc sized the OxiDD DPA construction budget
+(host and import bytes, BDD nodes) from the 8G cap split across the ordinary workers. Adding
+both:symcount:spot raised that divisor from five to six although the count worker usually exits
+within milliseconds, so amba_gr n=2 and amba_decomposed_arbiter n=9 stopped at `dpa_bdd_limit` and
+robot_grid 6x6 and lift_gr1+ n=7 at `dpa_host_limit`, the four losses of `final-20261128`. The DPA
+budget now leaves count arms out; at 8G these four decide again through both:parity:oxidd in 5.0,
+6.8, 11.6 and 34.4 s. Against master 4866d6b1, G0, G1 (which now checks amba_gr n=2 and a count
+win on arbiter_with_cancel n=9 under the default arms), G3 with control, G4 and G5 pass; the full
+SYNTCOMP26 screen at 17 s and 6G solves 1,409 against 1,408 (load_balancer_unreal1 n=6,4 at the
+cap) with PAR-2 4,585.1 → 4,576.5 s, and the renamed screen has no conflict. Applying the same
+exclusion to closure recurrence and native GR(1), lift and param-lift budgets was rejected: it
+raised PAR-2 by 22.3 s (4,590.7 → 4,613.0 s, reproduced renamed), because closure recurrence then
+built graphs it used to abandon for Spot (Morning2 6.4 → 14.2 s) or built longer before falling
+back (AllLights and LightsTotal about +1 s). Those budgets still divide by the count arm.
+
 ## 2026-11-28: Master after #471 leads every series at 17, 60 and 120 s, with four losses against the RC
 
 Archive `final-20261128`. Master 4866d6b1 (default arms, Spot 2.16.3) ran all 1,524 SYNTCOMP26
@@ -19,7 +37,8 @@ ltl2dba_theta (5), collector (11) and load_balancer (3). It loses 3, and 4 at 60
 amba_decomposed_arbiter n=9, amba_gr n=2, robot_grid 6x6 and lift_gr1+ n=7, which the RC decided in
 5 to 32 s, three of them through both:parity:oxidd. All four decide with the same binary when
 both:symcount:spot is dropped from the default arms, and amba_gr n=2 still decides with six arms
-under a 6.86G scope, so the per-arm memory share is not the cause. The count arm wins 45 of the
+under a 6.86G scope. That control did not isolate the per-arm memory share, which is the cause
+(see the 2026-11-29 entry): the DPA budget divides by five workers, not six. The count arm wins 45 of the
 1,411 decisions at 17 s. Reading the archived series with `acacia-evidence.py fetch` fails its
 provenance check, because the final-20261120 row lists 20ad6ec7,6a2586a while the archive records
 91ba1917; its sha256 matches, so the series were read from the verified tarball.

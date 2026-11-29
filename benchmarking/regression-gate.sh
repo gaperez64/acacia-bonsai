@@ -83,6 +83,41 @@ from benchlib import tlsf_corpus_dir
 print(tlsf_corpus_dir(build_dir=pathlib.Path(sys.argv[2])) or "")
 ' "$repo_root/benchmarking" "$build_dir")
 
+default_arms=$(python3 -s -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+from benchlib import build_option
+arms = build_option(sys.argv[2], "acacia_default_arms") or ""
+print(",".join(arm.strip() for arm in arms.split(",")))
+' "$repo_root/benchmarking" "$build_dir")
+if [[ ,$default_arms, == *,both:symcount:spot,* && ,$default_arms, == *,both:parity:oxidd,* ]]; then
+  while read -r instance verdict winner; do
+    trace="$scratch/$instance"
+    mkdir "$trace"
+    scope=()
+    if (( test_cgroup )); then
+      scope=(systemd-run --user --scope -q --unit="acacia-bonsai-test-$$-$instance"
+        -p MemoryMax=8G -p MemorySwapMax=0 -p RuntimeMaxSec=70s)
+    fi
+    if [[ -z $tlsf_corpus_dir ]] || ! observed=$("${scope[@]}" \
+      env ACACIA_PHASE_RECORDS="$trace" timeout -k 2s 60s \
+      "$build_dir/src/acacia-bonsai" -T "$tlsf_corpus_dir/$instance.tlsf") ||
+      [[ $observed != "$verdict" ]]; then
+      echo "GATE FAIL: $instance expected $verdict under scoped default arms"
+      exit 1
+    fi
+    if [[ $winner != - ]] &&
+      ! grep -Eq "\"event\":\"parent_winner\".*\"effective_backend\":\"$winner\"" "$trace"/*.jsonl; then
+      echo "GATE FAIL: $instance expected a $winner win under scoped default arms"
+      exit 1
+    fi
+    echo "Scoped default arms: $instance $verdict"
+  done <<'SCOPED_EXPECTED'
+amba_gr_pb_2_pe_ REALIZABLE -
+arbiter_with_cancel_pb_9_pe_ REALIZABLE symcount
+SCOPED_EXPECTED
+fi
+
 rm -f "$testlog"
 set +e
 env \
