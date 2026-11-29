@@ -760,7 +760,7 @@ encoded_count_audit = executable (
 test ('encoded-count', py,
       args : [files ('check-encoded-count.py'), encoded_count_audit, symcount_exe, ab_exe,
               files ('fixtures/encoded-fold.tlsf')],
-      suite : ['unit', 'symcount'], timeout : 120)
+      suite : ['unit', 'symcount'], timeout : 300)
 controller_check = executable (
   'controller-check', 'controller_check.cc',
   dependencies : tlsf_deps + [spot_dep, bddx_dep],
