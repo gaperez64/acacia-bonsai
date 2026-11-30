@@ -21,6 +21,8 @@ env:
   UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
   # ASan reserves terabytes of virtual memory; normal debug CI covers these cases.
   ACACIA_TEST_SKIP_RLIMIT_AS: '1'
+  # Unoptimized ASan/UBSan runs are several times slower than debug CI.
+  ACACIA_TEST_TIMEOUT_SCALE: '4'
 
 jobs:
   debug:
