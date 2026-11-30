@@ -693,8 +693,8 @@ namespace acacia::symcount {
           continue;
         auto under_top_g = [&] (auto&& self, const formula& f, bool under_g) -> bool {
           if (f.is (op::And)) {
-            for (const auto& child : f)
-              if (self (self, child, under_g))
+            for (unsigned i = 0; i < f.size (); ++i)
+              if (self (self, f[i], under_g))
                 return true;
             return false;
           }
