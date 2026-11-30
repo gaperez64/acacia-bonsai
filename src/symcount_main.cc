@@ -47,8 +47,13 @@ namespace {
     if (line == MAP_FAILED)
       return {};
     using namespace std::chrono_literals;
+    auto memory = subprocess::max_optional_memory;
+#ifdef __SANITIZE_ADDRESS__
+    // ASan adds allocator and shadow memory to the worker's RSS.
+    memory *= 2;
+#endif
     const auto worker =
-        subprocess::run<true> (bound.deadline_mono_ns, subprocess::max_optional_memory, [&] {
+        subprocess::run<true> (bound.deadline_mono_ns, memory, [&] {
           const auto captured = tlsf_frontend::parse_with_value_origins (source);
           const auto cert = symmetry::check_encoded_family (
               captured, 1u << 22, std::chrono::steady_clock::now () + 15s, guarded);
