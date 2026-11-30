@@ -19,8 +19,8 @@ RSS_SAMPLING_AVAILABLE = sys.platform.startswith("linux")
 REQUIRE_REWRITE = RSS_SAMPLING_AVAILABLE and os.environ.get("ACACIA_TEST_REQUIRE_ABC") == "1"
 
 
-def run(binary, *args, **kwargs):
-    return subprocess.run([binary, *args], capture_output=True, text=True, timeout=15, **kwargs)
+def run(binary, *args, timeout=15, **kwargs):
+    return subprocess.run([binary, *args], capture_output=True, text=True, timeout=timeout, **kwargs)
 
 
 def size(path):
@@ -103,7 +103,8 @@ def main():
     assert on.returncode == 0 and on.stdout == off.stdout, on
     # ABC's pre-main constructors belong exclusively to the optional helper.
     if nm := shutil.which("nm"):
-        linked = run(nm, "--defined-only", "--no-sort", binary)
+        # Listing a sanitizer build's symbols can take far longer than a solver call.
+        linked = run(nm, "--defined-only", "--no-sort", binary, timeout=120)
         assert linked.returncode == 0, linked
         assert "Abc_Start" not in linked.stdout and "Ufar_StopIfRequested" not in linked.stdout
     if not options.checker:
