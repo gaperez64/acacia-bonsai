@@ -208,8 +208,8 @@ verification. On those 372 the total fell from 680,644 to 514,868 (24.4%) and th
 37 to 23; median synthesis time rose from 0.138 to 0.165 s and p95 from 2.16 to 2.23 s. G1 and
 G3 pass with no solve-count change.
 
-**Rejected: Spot's SAT-based Mealy minimisation** (archive `sat280-20261125`, branch
-`sat-mealy-280`). As `--parity-mealy-reduction sat|bisim-sat` with a budget of the smaller of 5 s
+**Rejected: Spot's SAT-based Mealy minimisation** (archive `sat280-20261125`, tag
+`archive/sat-mealy-280`). As `--parity-mealy-reduction sat|bisim-sat` with a budget of the smaller of 5 s
 and a quarter of the remaining time, a release build exhausts the budget on
 prioritized_arbiter n=5 and on Lights_2c5b09da. On Lights it keeps the unreduced machine,
 10,528 ands against `reselect`'s 1,537. One `bisim-sat` run of the arbiter produced 61 ands
