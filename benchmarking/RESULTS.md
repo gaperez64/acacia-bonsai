@@ -2,6 +2,28 @@
 
 [Measurement protocol](README.md) and [evidence index](evidence-index.tsv).
 
+## 2026-12-01: Master after #489 leads every series at 17, 60 and 120 s with no loss against the RC
+
+Archives `final2-20261130` and `base120-20261129`. Master 9032c73f ran all 1,524 SYNTCOMP26 inputs in
+the final-20261120 regime (8G, serial, staged caps, Spot 2.16.3). ltlsynt 2.16 and Acacia v1 were
+completed at 120 s on the inputs each left undecided at 60 s (234 and 670), with 17/60 s verdicts
+recycled from `threeway-syntcomp26-20261019`.
+
+| Cap | Master | v2.10.0 RC | SemML | ltlsynt 2.16 | Acacia v1 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 17 s | **1,414** (PAR-2 4,460 s) | 1,379 (5,750 s) | 1,274 | 1,264 | 811 |
+| 60 s | **1,428** (12,752 s) | 1,399 (16,515 s) | 1,333 | 1,290 | 847 |
+| 120 s | **1,431** (23,832 s) | 1,404 (30,753 s) | 1,352 | 1,300 | 871 |
+
+Against the RC master gains 35, 29 and 27 inputs at 17, 60 and 120 s, with no loss and no verdict
+conflict; the four `final-20261128` losses decide again. Acacia v1 reports REALIZABLE when the 8G cap
+kills its worker; every such report has a cgroup `oom_kill` event, and all are adjudicated as
+RESOURCE_LIMIT at every cap. The threeway archive had applied this only where another tool disagreed,
+so its Acacia v1 counts of 812 at 17 s and 854 at 60 s each included such reports (corrected: 811 and
+847). Race winners at 17 s: native antichain 691, Spot 582, parity OxiDD 62, count arm 45, GR(1) lift 34.
+Removing one family at 17 s loses 125 inputs without the native arms (13 still decided at 120 s), 41
+without Spot (7), 25 without parity OxiDD (7), 18 without GR(1) lift (4) and 17 without the count arm (4).
+
 ## 2026-11-29: The count arm no longer shrinks the parity DPA construction budget
 
 Archives `share2-gate-20261129` (landed) and `share-gate-20261128` (rejected wider variant). Under
