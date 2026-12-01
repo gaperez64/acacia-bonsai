@@ -1,6 +1,31 @@
 # Changelog
 
-## Unreleased
+## 2.11.0 (2026-12-01)
+
+- Uses [posets 1.5](https://github.com/michaelcadilhac/posets/releases/tag/1.5)
+  (a4387cb7), [tlsf-tools
+  v1.13](https://github.com/gaperez64/tlsf-tools/releases/tag/v1.13) (e69f9ff2) and Spot
+  2.16.3. tlsf-tools adds monitor-state and parametric-support folds to the GR(1) lift,
+  orders lift axes by structure rather than names (#146), proves one-sided restriction
+  transfers in Lean, adds the `tlsfobf` obfuscator and optional value-origin capture.
+  Several installed structs changed layout: rebuild from scratch.
+
+- New portfolio arm `both:symcount:spot`, on by default in the first `docker_default`
+  preset: a count-quotiented game for specs symmetric in a declared index family, with
+  Lean proofs of the quotient (#454, #457). It accepts symmetric current-letter
+  constraints as cardinality predicates (#482), decodes certified binary-encoded client
+  buses and lifts their strategies back with a mandatory check (#471), and decides local
+  orbits under one common guard after the ordinary classification declines. The standalone
+  `acacia-symcount` tool runs the same game. On SYNTCOMP26 at 17 s, master solves 1,414
+  inputs against 1,379 for 2.10.0 with no loss and no verdict conflict
+  (`final2-20261130`).
+
+- The parity OxiDD DPA construction budget no longer counts the count arm as a worker
+  under scoped headroom, which had cost four inputs 2.10.0 decides (#489).
+
+- Under `-s`, a stalled controller extraction from the selected worker no longer times
+  out the run: the verdict is latched and a deadline-aware fallback, with memory
+  admission, may supply the controller (#469).
 
 - Add optional ABC controller reduction (`--aiger-abc on|off`) with bounded work and Spot fallback (#280).
 - Add `--parity-mealy-reduction`, defaulting to `reselect` under `-s` only. Reduction runs in a bounded subprocess with incumbent fallback; on all 433 realizable SYNTCOMP26 inputs it cuts total AND gates plus latches by 3.8%, shrinking 47 controllers and growing 3. The 43-input outlier panel cut 28.6% (#467, `strat467-20261124`).
