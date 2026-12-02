@@ -41,9 +41,14 @@ class Events:
         return [row for row in self.rows if row.get("stage") == stage]
 
 
-def records(directory):
-    return [json.loads(line) for path in directory.glob("*.jsonl")
-            for line in path.read_text().splitlines()]
+def records(directory, *, final=False):
+    rows = []
+    for path in directory.glob("*.jsonl"):
+        *lines, pending = path.read_bytes().split(b"\n")
+        if final:
+            assert not pending, f"unterminated record in {path}"
+        rows.extend(json.loads(line) for line in lines)
+    return rows
 
 
 def wait_stopped(pid):
@@ -137,7 +142,7 @@ def run(binary, scratch, *, parity_first=True, failure=False, interrupt=False,
                 oracle = check(Aiger.read(target), 0, lambda state, letter:
                                state if letter["o"] == letter["i"] else None, moore=False)
                 assert oracle.valid, oracle
-                rows = records(phases)
+                rows = records(phases, final=True)
                 winner, = [row for row in rows if row.get("event") == "parent_winner"]
                 assert (winner["requested_backend"] == "parity") == (parity_first != failure), rows
                 exporters = [row for row in rows if row.get("event") == "stage_entry"
@@ -147,7 +152,7 @@ def run(binary, scratch, *, parity_first=True, failure=False, interrupt=False,
             if not parent_death:
                 for worker in workers:
                     assert not Path(f"/proc/{worker}").exists(), worker
-                rows = records(phases)
+                rows = records(phases, final=True)
                 assert len([row for row in rows if row.get("event") == "parent_terminal"]) == len(workers)
         finally:
             if process.poll() is None:
@@ -205,7 +210,7 @@ def memory_limit(binary, scratch, updated_limit=None):
                     (root / "memory.max").unlink()
             stdout, stderr = process.communicate(timeout=20)
             assert process.returncode == 2 and not stdout, (stdout, stderr)
-            rows = records(root)
+            rows = records(root, final=True)
             terminal, = [row for row in rows if row.get("event") == "parent_terminal"]
             assert terminal["reason"] == "rss_share" and terminal["signal"] == signal.SIGKILL, rows
             assert not (root / "controller.aag").exists()
@@ -318,10 +323,11 @@ MAIN { INPUTS { i; } OUTPUTS { o; } GUARANTEE { G (o <-> i); } }
             os.close(writes[index])
             writes[index] = -1
 
-        def wait_record(reason):
+        def wait_record(reason, **fields):
+            expected = {"reason": reason, **fields}
             end = time.monotonic() + 20
-            while not any(row.get("reason") == reason for row in records(root)):
-                assert process.poll() is None and time.monotonic() < end, records(root)
+            while not any(expected.items() <= row.items() for row in records(root)):
+                assert process.poll() is None and time.monotonic() < end, (expected, records(root))
                 select.select([], [], [], .001)
 
         try:
@@ -589,6 +595,7 @@ MAIN { INPUTS { i; } OUTPUTS { o; } GUARANTEE { G (o <-> i); } }
                             turns = events.wait("synthesis_turn", 5)
                             assert turns[-1]["worker_pid"] == pids["obligation"], turns
                             assert_running(pids["obligation"])
+                            wait_record("scope_reserve", event="parent_terminal", worker_pid=pids["parity"])
                         victims = [row["worker_pid"] for row in records(root)
                                    if row.get("event") == "parent_terminal"
                                    and row.get("reason") == "scope_reserve"]
@@ -659,7 +666,7 @@ MAIN { INPUTS { i; } OUTPUTS { o; } GUARANTEE { G (o <-> i); } }
                     else:
                         release({"parity": 3, "legacy": 2, "obligation": 8}[expected])
             stdout, stderr = process.communicate(timeout=20)
-            rows = records(root)
+            rows = records(root, final=True)
             if mode == "unfinished-conflict":
                 assert not any(row.get("event") == "parent_verdict"
                                and row["worker_pid"] == pids["parity"] for row in rows), rows
@@ -763,7 +770,7 @@ def platform_selection(binary, scratch, unfinished=False):
             assert oracle.valid, oracle
             if not RSS_SAMPLING_AVAILABLE:
                 assert not any(row.get("event") == "parent_extraction" and
-                               row["reason"] != "published" for row in records(root))
+                               row["reason"] != "published" for row in records(root, final=True))
         finally:
             for fd in writes:
                 if fd >= 0:
