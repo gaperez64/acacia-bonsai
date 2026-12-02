@@ -187,9 +187,10 @@ def main():
 import json, os, sys
 from pathlib import Path
 assert Path({str(circuit)!r}).read_bytes() == Path({str(snapshot)!r}).read_bytes()
-rows = [json.loads(line) for path in Path(os.environ["ACACIA_PHASE_RECORDS"]).glob("*.jsonl")
-        for line in path.read_text().splitlines() if line.endswith("}}")]
-workers = [row["worker_pid"] for row in rows if row.get("event") == "worker_spawn"]
+# The supervisor writes every worker_spec before forking the publisher.
+rows = [json.loads(line) for path in Path(os.environ["ACACIA_PHASE_RECORDS"]).glob("*-final.jsonl")
+        for line in path.read_bytes().split(b"\\n")[:-1]]
+workers = [row["worker_pid"] for row in rows if row.get("event") == "worker_spec"]
 assert workers and os.getppid() not in workers
 assert all(not Path(f"/proc/{{pid}}").exists() for pid in workers)
 Path({str(marker)!r}).write_text("publisher after worker cleanup")

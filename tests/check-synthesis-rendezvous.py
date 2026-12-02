@@ -174,7 +174,7 @@ def run(binary, root, ack_library, failure=False, interrupt=False, unreal=False,
             selected, = stage('synthesis_selected', 1)
             winner = selected['pid']
             starts = [json.loads(line) for path in phases.glob("*.jsonl")
-                      for line in path.read_text().splitlines()]
+                      for line in path.read_bytes().split(b"\n")[:-1]]
             winner_record, = [row for row in starts if row.get("event") == "worker_start"
                               and row["worker_pid"] == winner]
             assert (winner_record["requested_backend"] == "obligation") == helper_first
