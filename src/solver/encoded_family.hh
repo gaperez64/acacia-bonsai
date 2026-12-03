@@ -41,7 +41,7 @@ namespace symmetry {
       };
       using generator = std::vector<swap>;
 
-      std::string objective;
+      spot::formula objective;
       std::vector<std::string> inputs, outputs;
       std::vector<int64_t> coordinates;                     // moving first, then fixed
       size_t moving = 0;

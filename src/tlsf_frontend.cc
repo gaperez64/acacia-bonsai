@@ -1,6 +1,7 @@
 #include "tlsf_frontend.hh"
 
 #include "phase_records.hh"
+#include "tlsf_spot.hh"
 
 #include <fstream>
 #include <sstream>
@@ -46,7 +47,9 @@ namespace acacia::tlsf_frontend {
 
   }  // namespace
 
-  static specification make_specification (tlsf::Conversion result) {
+  static specification make_specification (tlsf::Conversion& result,
+                                           std::shared_ptr<const TlsfAst> ast,
+                                           metadata_check check = nullptr) {
     specification value;
     value.metadata.source_format = "tlsf";
     value.metadata.tlsf_semantics = result.semantics;
@@ -56,33 +59,35 @@ namespace acacia::tlsf_frontend {
     value.metadata.tlsf_declared_families = declared_families (result);
     value.metadata.tlsf_has_indexed_conjunction = result.has_indexed_conjunction;
 
-    value.ast = std::move (result.ast);
-    value.formula = std::move (result.preprocessed_ltl);
-    value.metadata.tlsf_normalized_objective = value.formula;
-    value.inputs = std::move (result.inputs);
-    value.outputs = std::move (result.outputs);
+    value.metadata.tlsf_normalized_objective = std::move (result.preprocessed_ltl);
+    if (value.metadata.tlsf_normalized_objective.empty ())
+      throw std::runtime_error ("TLSF conversion produced an empty formula");
+    if (check)
+      check (value.metadata);
+    value.ast = std::move (ast);
+    value.formula = from_ast (tlsf_ast_root (value.ast.get ()));
     // Stable serialization convention only; TLSF does not define a total AP
     // order.  Scalars precede ordinary and enum buses, source declarations are
     // reversed within each group, and bus members retain ascending index order.
     // Indexed-family provenance uses the same member order.
-    if (value.formula.empty ())
-      throw std::runtime_error ("TLSF conversion produced an empty formula");
+    value.inputs = std::move (result.inputs);
+    value.outputs = std::move (result.outputs);
     return value;
   }
 
-  specification parse (std::string_view text) {
+  specification parse (std::string_view text, metadata_check check) {
     record_parse_call (false);
     // Keep source INFO while lowering directly to Acacia's Mealy frame.
-    return make_specification (tlsf::convert (std::string {text}, "Mealy"));
+    auto result = tlsf::convert (std::string {text}, "Mealy");
+    return make_specification (result, std::move (result.ast), check);
   }
 
   specification parse_with_value_origins (std::string_view text) {
     record_parse_call (true);
     auto result = tlsf::convert_with_value_origins (std::string {text}, "Mealy");
-    auto spec = make_specification (std::move (result.conversion));
     auto owner = std::make_shared<tlsf::CapturedAst> (std::move (result.ast));
+    auto spec = make_specification (result.conversion, {owner, owner->get ()});
     spec.value_origins = owner->value_origins ();
-    spec.ast = {owner, owner->get ()};
     return spec;
   }
 
@@ -99,7 +104,9 @@ namespace acacia::tlsf_frontend {
     }
   }
 
-  specification load (const std::string& path) { return load_with (path, parse); }
+  specification load (const std::string& path) {
+    return load_with (path, [] (const auto& text) { return parse (text); });
+  }
 
   specification load_with_value_origins (const std::string& path) {
     return load_with (path, parse_with_value_origins);

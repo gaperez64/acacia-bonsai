@@ -8,23 +8,11 @@
 #include "tlsf_frontend.hh"
 
 #include <optional>
-#include <spot/tl/parse.hh>
 
 namespace acacia {
   int run_symcount_arm (const tlsf_frontend::specification& objective, std::string_view tlsf_source,
                         uint64_t deadline_mono_ns) {
     validate_ltl_partition (objective.inputs, objective.outputs);
-    for (const auto& f : objective.metadata.tlsf_indexed_families ())
-      if (f.members.size () > UINT16_MAX) {
-        worker_decline ("symcount_declined");
-        worker_decline_detail ("index count exceeds uint16_t");
-        return EXIT_CODE_UNKNOWN;
-      }
-    const auto parsed = spot::parse_infix_psl (objective.formula);
-    if (!parsed.f || !parsed.errors.empty ()) {
-      worker_stopped ("invalid_formula");
-      return EXIT_CODE_UNKNOWN;
-    }
     symcount::limits bound;
     bound.deadline_mono_ns = deadline_mono_ns;
     // Size from the scope/address-space cap; the parent enforces RSS sharing with parity workers.
@@ -36,7 +24,7 @@ namespace acacia {
     std::optional<tlsf_frontend::specification> captured;
     for (bool guarded : {false, true}) {
       if (!guarded || !retry_sizes.empty ()) {
-        auto physical = symcount::solve (parsed.f, objective.inputs, objective.outputs,
+        auto physical = symcount::solve (objective.formula, objective.inputs, objective.outputs,
                                          objective.metadata.tlsf_indexed_families (), bound,
                                          guarded, &retry_sizes);
         if (!guarded || physical.outcome != symcount::verdict::declined || physical.n == result.n)

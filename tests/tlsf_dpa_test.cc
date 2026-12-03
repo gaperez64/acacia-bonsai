@@ -2,16 +2,15 @@
 
 #include "solver/parity/route.hh"
 #include "tlsf_frontend.hh"
+#include "tlsf_parenthesized.hh"
 #include "utils/verbose.hh"
 extern "C" {
 #include <tlsf/ast.h>
 }
 
 #include <algorithm>
-#include <deque>
 #include <iostream>
 #include <set>
-#include <spot/tl/parse.hh>
 #include <spot/twaalgos/contains.hh>
 #include <spot/twaalgos/isdet.hh>
 #include <spot/twaalgos/translate.hh>
@@ -33,54 +32,6 @@ extern "C" uint32_t __wrap_tlsf_dpa_max_priority (const TlsfDpa* source) {
 void require (bool condition, const char* message) {
   if (!condition)
     throw std::runtime_error (message);
-}
-
-// Use the public AST visitor, independently of the frontend's printed formula.
-spot::formula from_ast (const TlsfAstNode* root) {
-  using F = spot::formula;
-  using storage = std::deque<F>;
-  static const auto save = [] (void* ctx, F f) -> void* {
-    auto& values = *static_cast<storage*> (ctx);
-    values.push_back (f);
-    return &values.back ();
-  };
-  TlsfAstVisitor visitor {};
-#define CONSTANT(field, expression) \
-  visitor.field = +[] (void* ctx) -> void* { return save (ctx, expression); }
-#define UNARY(field, expression)                          \
-  visitor.field = +[] (void* ctx, void* value) -> void* { \
-    const F a = *static_cast<F*> (value);                 \
-    return save (ctx, expression);                        \
-  }
-#define BINARY(field, expression)                                   \
-  visitor.field = +[] (void* ctx, void* lhs, void* rhs) -> void* {  \
-    const F a = *static_cast<F*> (lhs), b = *static_cast<F*> (rhs); \
-    return save (ctx, expression);                                  \
-  }
-  CONSTANT (visit_true, F::tt ());
-  CONSTANT (visit_false, F::ff ());
-  visitor.visit_ap =
-      +[] (void* ctx, const char* name) -> void* { return save (ctx, F::ap (name)); };
-  UNARY (visit_not, F::Not (a));
-  UNARY (visit_x, F::X (a));
-  UNARY (visit_x_strong, F::X (a));
-  UNARY (visit_f, F::F (a));
-  UNARY (visit_g, F::G (a));
-  BINARY (visit_and, F::And ({a, b}));
-  BINARY (visit_or, F::Or ({a, b}));
-  BINARY (visit_impl, F::Implies (a, b));
-  BINARY (visit_equiv, F::Equiv (a, b));
-  BINARY (visit_u, F::U (a, b));
-  BINARY (visit_r, F::R (a, b));
-  BINARY (visit_w, F::W (a, b));
-  BINARY (visit_m, F::M (a, b));
-#undef CONSTANT
-#undef UNARY
-#undef BINARY
-  storage values;
-  auto* value = static_cast<F*> (tlsf_ast_accept (root, &visitor, &values));
-  require (value, "AST visitor failed");
-  return *value;
 }
 
 acacia::tlsf_frontend::specification specification (const std::string& guarantee) {
@@ -175,9 +126,9 @@ void equivalent (const spot::twa_graph_ptr& graph, spot::formula formula) {
 void check (const std::string& text, bool real) {
   std::cout << "checking " << text << std::endl;
   const auto spec = specification (text);
-  const auto formula = from_ast (tlsf_ast_root (spec.ast.get ()));
-  const auto printed = spot::parse_infix_psl (spec.formula);
-  require (printed.f == formula, "conversion AST differs from printed objective");
+  const auto formula = spec.formula;
+  require (parse_parenthesized (spec.ast.get ()) == formula,
+           "conversion AST differs from printed objective");
   for (unsigned permutation = 0; permutation < 3; ++permutation) {
     dpa::limits limits;
     auto source = create (spec, limits);

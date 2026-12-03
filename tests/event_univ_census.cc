@@ -105,12 +105,9 @@ int main (int argc, char** argv) {
         throw std::runtime_error ("source row lacks a path");
       const auto spec =
           acacia::tlsf_frontend::load (std::string (argv[2]) + '/' + row.substr (tab + 1));
-      const auto parsed = spot::parse_infix_psl (spec.formula);
-      if (!parsed.f || !parsed.errors.empty ())
-        throw std::runtime_error ("frontend formula did not parse");
-      emit (std::cout, ordinal, "raw-positive", {parsed.f});
-      emit (std::cout, ordinal, "raw-negative", {spot::formula::Not (parsed.f)});
-      spot::realizability_simplifier simplifier (parsed.f, spec.inputs);
+      emit (std::cout, ordinal, "raw-positive", {spec.formula});
+      emit (std::cout, ordinal, "raw-negative", {spot::formula::Not (spec.formula)});
+      spot::realizability_simplifier simplifier (spec.formula, spec.inputs);
       const auto simplified = simplifier.simplified_formula ();
       emit (std::cout, ordinal, "simplified-positive", {simplified});
       emit (std::cout, ordinal, "simplified-negative", {spot::formula::Not (simplified)});

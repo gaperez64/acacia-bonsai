@@ -8,12 +8,12 @@
 #include "parity_arm.hh"
 #include "phase_records.hh"
 #include "solver/controller_writer.hh"
+#include "solver/formula_input.hh"
 #include "solver/obligation_helper.hh"
 #include "solver/realizability_simplify.hh"
 #include "solver/solver_invoker.hh"
 #include "symcount_arm.hh"
 
-#include <spot/tl/parse.hh>
 #ifdef __linux__
 # include <sys/prctl.h>
 #endif
@@ -403,19 +403,23 @@ namespace {
   spot::formula helper_objective (const arg_parse_result& args,
                                  const acacia::tlsf_frontend::specification& spec) {
     validate_ltl_partition (spec.inputs, spec.outputs);
-    auto parsed = spot::parse_infix_psl (spec.formula, spot::default_environment::instance (),
-                                       false, false);
-    if (!parsed.f || !parsed.errors.empty ())
-      throw std::runtime_error ("unable to parse original obligation objective");
-    auto objective = parsed.f;
+    auto objective =
+        args.tlsf_specified ? spec.formula : acacia::formula_input::parse (args.ltl_text);
     if (!args.synth_fname)
       acacia::realizability::apply_simplifier (objective, spec.inputs);
     return objective;
   }
 
-  spot::formula helper_objective (const arg_parse_result& args) {
-    acacia::tlsf_frontend::specification child_local;
-    return helper_objective (args, args.prepare_objective (child_local));
+  void publish_helper_eligibility (
+      acacia::obligation::control* channel, const arg_parse_result& args,
+      const acacia::tlsf_frontend::specification* prepared = nullptr) {
+    try {
+      acacia::tlsf_frontend::specification local;
+      const auto& spec = prepared ? *prepared : args.prepare_objective (local);
+      acacia::obligation::publish_eligibility (channel, helper_objective (args, spec));
+    } catch (...) {
+      channel->eligible.store (acacia::obligation::eligibility::error, std::memory_order_release);
+    }
   }
 
   [[noreturn]] void dispatch_helper (const arg_parse_result& args) {
@@ -497,15 +501,8 @@ namespace {
     if (arm.kind == portfolio_arm_kind::obligation)
       dispatch_helper (arg_values);
     if (arm.kind == portfolio_arm_kind::parity) {
-      if (eligibility_channel) {
-        try {
-          acacia::obligation::publish_eligibility (eligibility_channel,
-                                                  helper_objective (arg_values));
-        } catch (...) {
-          eligibility_channel->eligible.store (acacia::obligation::eligibility::error,
-                                               std::memory_order_release);
-        }
-      }
+      if (eligibility_channel)
+        publish_helper_eligibility (eligibility_channel, arg_values);
       const int code =
           acacia::run_parity_arm (arg_values, arm, deadline_mono_ns, g_parity_rss_share);
       acacia::worker_terminal (code);
@@ -522,27 +519,19 @@ namespace {
           acacia::worker_route ("original_game", "symcount", "unknown");
           acacia::worker_stage ("symcount");
           if (acacia::obligation::limit_address_space ())
-            count_objective = &arg_values.prepare_objective (count_local);
-          else
+            count_objective = &acacia::prepare_count_objective (
+                arg_values, count_local, eligibility_channel, [&] (const auto& spec) {
+                  publish_helper_eligibility (eligibility_channel, arg_values, &spec);
+                });
+          else {
             acacia::worker_stopped ("address_space_limit");
-        }
-        // A native-only portfolio has no legacy normalization boundary. Use one
-        // existing child to prepare eligibility, while its siblings already run.
-        if (eligibility_channel) {
-          try {
-            if (count && !count_objective)
+            if (eligibility_channel)
               eligibility_channel->eligible.store (acacia::obligation::eligibility::error,
-                                                   std::memory_order_release);
-            else
-              acacia::obligation::publish_eligibility (
-                  eligibility_channel, count_objective
-                                           ? helper_objective (arg_values, *count_objective)
-                                           : helper_objective (arg_values));
-          } catch (...) {
-            eligibility_channel->eligible.store (acacia::obligation::eligibility::error,
                                                    std::memory_order_release);
           }
         }
+        else if (eligibility_channel)
+          publish_helper_eligibility (eligibility_channel, arg_values);
 # ifdef ACACIA_NATIVE_TEST_HOOKS
         acacia::native_attribution_test_exception ();
 # endif
@@ -557,6 +546,10 @@ namespace {
                                                         deadline_mono_ns)
             : count           ? EXIT_CODE_UNKNOWN
                               : acacia::run_native_param_lift_arm (arg_values, deadline_mono_ns);
+      } catch (const acacia::count_width_exceeded& e) {
+        result = EXIT_CODE_UNKNOWN;
+        acacia::worker_decline ("symcount_declined");
+        acacia::worker_decline_detail (e.what ());
       } catch (const std::bad_alloc& exception) {
         acacia::native_arm_diagnostic (arm.native_name (), "native_exception", -1,
                                        exception.what (),
@@ -622,10 +615,21 @@ namespace {
         arg_values.restriction_prepass && arg_values.tlsf_specified && !arg_values.synth_fname &&
         restriction_arm != arg_values.arms->end () && &arm == &*restriction_arm &&
         (!arm.unreal || arm.legacy->unreal_x == UNREAL_X_FORMULA);
+    validate_ltl_partition (arg_values.objective.inputs, arg_values.objective.outputs);
+    auto formula = arg_values.objective.formula;
+    if (!arg_values.tlsf_specified) {
+      try {
+        formula = acacia::formula_input::parse (arg_values.ltl_text);
+      } catch (const std::runtime_error& e) {
+        error (EXIT_CODE_ERROR, "%s", e.what ());
+      }
+    }
     const bool res = run_ltl (
         arg_values.objective.inputs, arg_values.objective.outputs, arg_values.opt_k,
-        arg_values.opt_kmin, arg_values.opt_kinc, arg_values.objective.formula, unreal_x,
-        translation_pref, arm.legacy->translation_effort, arg_values.spot_fast, backend,
+        arg_values.opt_kmin, arg_values.opt_kinc, formula,
+        arg_values.tlsf_specified ? arg_values.objective.metadata.tlsf_normalized_objective
+                                  : arg_values.ltl_text,
+        unreal_x, translation_pref, arm.legacy->translation_effort, arg_values.spot_fast, backend,
         (unreal_x.has_value () and *unreal_x != UNREAL_X_FORMULA) ? std::nullopt
                                                                   : arg_values.synth_fname,
         arg_values.objective.metadata, provider, arg_values.candidate, arg_values.equivariance,

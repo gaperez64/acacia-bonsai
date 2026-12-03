@@ -199,7 +199,7 @@ coordinate/class product representation.
 | `solver/encoded_family.cc#require (rebuild (rebuild, 0, 0) == original);` | Pointwise table trace premise of `encoded_decomposition_correct` |
 | `solver/encoded_family.cc#if (p.truth[row] != p.truth[image])` | `table_action` |
 | `solver/encoded_family.cc#swaps.push_back ({b, bus.codes[0], bus.codes[i]});`; `solver/encoded_family.cc#require (equal (result.abstract, substitute (result.abstract, rename)));` | `decode_action`, `unused_action`, `generator_checked`, `family_check_sound` |
-| `solver/encoded_family.cc#require (check.equal (exact.f, check.substitute (result.abstract, check.substitutions)));` | `reconstruct` premise of `raw_objective_preserved` |
+| `solver/encoded_family.cc#check.equal (result.objective, check.substitute (result.abstract, check.substitutions)));` | `reconstruct` premise of `raw_objective_preserved` |
 
 
 ## Issue #471 standalone count game

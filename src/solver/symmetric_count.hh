@@ -75,10 +75,9 @@ namespace acacia::symcount {
                 const limits& bound = {}, bool guarded = false,
                 std::vector<unsigned>* retry_sizes = nullptr);
 
-  result solve_encoded (const std::string& objective, const std::vector<std::string>& inputs,
+  result solve_encoded (const spot::formula& objective, const std::vector<std::string>& inputs,
                         const std::vector<std::string>& outputs,
-                        const symmetry::encoded_certificate& cert,
-                        const limits& bound = {}, encoded_auditor audit = nullptr,
-                        bool guarded = false);
+                        const symmetry::encoded_certificate& cert, const limits& bound = {},
+                        encoded_auditor audit = nullptr, bool guarded = false);
 
 }  // namespace acacia::symcount

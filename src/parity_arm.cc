@@ -68,15 +68,17 @@ namespace acacia {
         worker_decline ("dpa_missing_ast");
         return EXIT_CODE_UNKNOWN;
       }
-      const auto parsed = spot::parse_infix_psl (objective.formula);
-      if (!parsed.f || !parsed.errors.empty ()) {
-        worker_stopped ("invalid_formula");
-        return EXIT_CODE_UNKNOWN;
-      }
-      // The frontend already lowers TLSF to effective Mealy. Translate the
-      // original positive objective, without simplification, swapping or another X.
+      // TLSF is already in its effective Mealy frame.
       parity_route::request input;
-      input.formula = parsed.f;
+      input.formula = objective.formula;
+      if (!args.tlsf_specified) {
+        const auto parsed = spot::parse_infix_psl (args.ltl_text);
+        if (!parsed.f || !parsed.errors.empty ()) {
+          worker_stopped ("invalid_formula");
+          return EXIT_CODE_UNKNOWN;
+        }
+        input.formula = parsed.f;
+      }
       input.inputs = objective.inputs;
       input.outputs = objective.outputs;
       if (phase_records_enabled ())

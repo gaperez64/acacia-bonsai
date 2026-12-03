@@ -2,17 +2,16 @@
 
 #include "formula_normalize.hh"
 #include "tlsf_frontend.hh"
+#include "tlsf_spot.hh"
+#include <unordered_map>
 
 #include <algorithm>
-#include <array>
 #include <bit>
 #include <cctype>
 #include <limits>
 #include <map>
 #include <set>
-#include <spot/tl/parse.hh>
 #include <spot/twa/bdddict.hh>
-#include <unordered_map>
 
 namespace symmetry {
   namespace {
@@ -79,33 +78,17 @@ namespace symmetry {
           }
         }
 
-        static formula from_ast (node n, auto&& child) {
-          static constexpr std::array kinds {
-            op::tt, op::ff, op::ap, op::Not, op::And, op::Or, op::Implies, op::Equiv,
-            op::X, op::X, op::F, op::G, op::U, op::R, op::W, op::M};
-          const auto kind = tlsf_ast_node_kind (n);
-          require (kind < kinds.size ());
-          switch (kind) {
-          case TLSF_AST_TRUE: return formula::tt ();
-          case TLSF_AST_FALSE: return formula::ff ();
-          case TLSF_AST_AP: return formula::ap (lowercase (tlsf_ast_node_ap_name (n)));
-          default:
-            auto lhs = child (tlsf_ast_node_child (n, 0));
-            if (tlsf_ast_node_child_count (n) == 1)
-              return formula::unop (kinds[kind], lhs);
-            auto rhs = child (tlsf_ast_node_child (n, 1));
-            if (kind == TLSF_AST_AND or kind == TLSF_AST_OR)
-              return formula::multop (kinds[kind], {lhs, rhs});
-            return formula::binop (kinds[kind], lhs, rhs);
-          }
-        }
-
         formula read (node n, unsigned depth = 0) {
           if (auto it = parsed.find (n); it != parsed.end ())
             return it->second;
           charge ();
-          require (depth < 1024);
-          auto f = from_ast (n, [&] (node c) { return read (c, depth + 1); });
+          const auto kind = tlsf_ast_node_kind (n);
+          require (depth < 1024 && kind != TLSF_AST_KIND_COUNT && kind != TLSF_AST_X_STRONG);
+          // Captured value origins retain source case, while the partition is lowercase.
+          auto f = kind == TLSF_AST_AP ? formula::ap (lowercase (tlsf_ast_node_ap_name (n)))
+                                       : acacia::tlsf_frontend::build_node (n, [&] (unsigned i) {
+                                           return read (tlsf_ast_node_child (n, i), depth + 1);
+                                         });
           charge (f.size ());
           return parsed.emplace (n, f).first->second;
         }
@@ -286,7 +269,12 @@ namespace symmetry {
           const auto raw = read (n);
           auto it = selectors.find (raw);
           auto f = it == selectors.end ()
-                     ? from_ast (n, [&] (node c) { return abstract_selectors (c); }) : it->second;
+                       ? acacia::tlsf_frontend::build_node (
+                             n,
+                             [&] (unsigned i) {
+                               return abstract_selectors (tlsf_ast_node_child (n, i));
+                             })
+                       : it->second;
           if (f.is (op::X))
             f = abstract_next (f[0]);
           return lowered.emplace (n, f).first->second;
@@ -639,7 +627,6 @@ namespace symmetry {
       for (; instance and not instance->bindings; instance = instance->next)
         check.charge ();
       require (instance);
-      check.charge (objective.formula.size ());
       auto& result = check.result;
       result.objective = objective.formula;
       result.inputs = objective.inputs;
@@ -647,9 +634,9 @@ namespace symmetry {
       for (auto partition : {&result.inputs, &result.outputs})
         for (const auto& name : *partition)
           require (check.names.insert (formula::ap (name)).second);
-      auto exact = spot::parse_infix_psl (result.objective);
-      require (exact.f and exact.errors.empty ());
-      exact.f.traverse ([&] (formula f) {
+      require (result.objective != nullptr);
+      result.objective.traverse ([&] (formula f) {
+        check.charge ();
         require (not f.is (op::ap) or check.names.contains (f));
         return false;
       });
@@ -657,7 +644,8 @@ namespace symmetry {
       const auto root = tlsf_ast_root (objective.ast.get ());
       require (root);
       result.abstract = check.abstract_tables (check.abstract_selectors (root));
-      require (check.equal (exact.f, check.substitute (result.abstract, check.substitutions)));
+      require (
+          check.equal (result.objective, check.substitute (result.abstract, check.substitutions)));
       check.check_action ();
 
       const auto certified = std::make_shared<const certificate> (std::move (result));

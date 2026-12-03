@@ -264,7 +264,8 @@ the intersection of verified input IDs across every supplied member.
 and stay empty when it is empty. Consider controller coverage alongside size.
 
 The independent `tests/controller-check` keeps TLSF source TARGET and strict
-semantics, requires the declared I/O names, and explores reachable latches from
+semantics. Spot parses tlsf-tools' fully parenthesized objective with quoted atoms.
+The checker requires the declared I/O names and explores reachable latches from
 zero using BDD edges. It checks Moore independence and empty intersection with a
 fresh negated-objective translation. It trusts Spot's parser/BDDs/translation and
 the shared TLSF conversion, without trusting solver verdicts or proofs.
@@ -316,6 +317,9 @@ from `tests/syntcomp-benchmarks`, recording `.acacia-tlsf-corpus-path` unless
 recorded pointer with its `.acacia-tlsf-corpus` marker. G1 has no CLI corpus flag.
 Configure Meson with the directory to enumerate suites. Lists/maps fix logical
 identity. A stratified panel is only a screen.
+
+Run `meson test -C build tlsf-spot-fixtures tlsf-spot` for Spot formula equivalence and sharing. With `-Dacacia_tlsf_corpus_dir=DIR`, `meson test -C build tlsf-spot-corpus` checks the full infinite TLSF corpus.
+For post-lowering five-run medians against the original unquoted, fully parenthesized print-and-parse baseline, build `tlsf-spot-compare` in a release build and run `build/tests/tlsf-spot-compare --time DIR > timing.tsv`.
 
 ## Gates
 

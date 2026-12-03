@@ -1,8 +1,9 @@
 #include "tlsf_frontend.hh"
-#include "arg_parser.hh"
 
+#include "arg_parser.hh"
 #include "solver/restriction_prepass.hh"
 #include "solver/symmetry.hh"
+#include "symcount_arm.hh"
 
 #include <algorithm>
 #include <bddx.h>
@@ -61,7 +62,8 @@ int main (int, char** argv) {
 INFO { TITLE: "no precheck" SEMANTICS: Mealy TARGET: Mealy }
 MAIN { INPUTS { i; } OUTPUTS { o; } GUARANTEE { G o; } }
 )TLSF");
-  if (not expect ("conversion without an OxiDD manager", trivial.formula == "G o"))
+  if (not expect ("conversion without an OxiDD manager",
+                  trivial.metadata.tlsf_normalized_objective == "G o"))
     return 1;
 
   const std::string spec = R"TLSF(
@@ -79,10 +81,11 @@ MAIN {
 
   const auto parsed = acacia::tlsf_frontend::parse (spec);
   bool ok = true;
-  ok &= expect ("formula emitted", not parsed.formula.empty ());
+  ok &= expect ("formula emitted", parsed.formula != nullptr);
   ok &= expect ("input lowercase convention", parsed.inputs == std::vector<std::string> {"req"});
   ok &= expect ("output lowercase convention", parsed.outputs == std::vector<std::string> {"grant"});
-  ok &= expect ("formula uses effective Mealy target", parsed.formula == "G (req -> grant)");
+  ok &= expect ("formula uses effective Mealy target",
+                parsed.metadata.tlsf_normalized_objective == "G (req -> grant)");
   ok &= expect ("source format", parsed.metadata.source_format == "tlsf");
   ok &= expect ("original semantics", parsed.metadata.tlsf_semantics == "Mealy");
   ok &= expect ("original target", parsed.metadata.tlsf_target == "Moore");
@@ -92,7 +95,8 @@ MAIN {
   args.tlsf_source = spec;
   args.tlsf_specified = true;
   args.formula_specified = true;
-  args.objective.formula = "!grant"; // A worker-transformed formula is not reusable.
+  args.objective.formula = spot::formula::Not (
+      spot::formula::ap ("grant"));  // A worker-transformed formula is not reusable.
   acacia::tlsf_frontend::specification child_local;
   const auto& prepared = args.prepare_objective (child_local);
   ok &= expect ("formula_specified does not identify preparation",
@@ -107,7 +111,8 @@ MAIN {
                     inherited.metadata.tlsf_effective_target == "Mealy" &&
                     inherited.metadata.tlsf_semantics == "Mealy" &&
                     inherited.metadata.tlsf_gr_level == parsed.metadata.tlsf_gr_level &&
-                    inherited.metadata.tlsf_normalized_objective == parsed.formula &&
+                    inherited.metadata.tlsf_normalized_objective ==
+                        parsed.metadata.tlsf_normalized_objective &&
                     args.tlsf_source == spec);
 
   const auto strict = acacia::tlsf_frontend::parse (R"TLSF(
@@ -127,12 +132,14 @@ MAIN {
   GUARANTEE { z; }
 }
 )TLSF");
-  ok &= expect ("strict sections follow TLSF weak-until semantics",
-                strict.formula == "a -> x && y W !b && (G b && c -> z)");
+  ok &=
+      expect ("strict sections follow TLSF weak-until semantics",
+              strict.metadata.tlsf_normalized_objective == "a -> x && y W !b && (G b && c -> z)");
   ok &= expect ("strict metadata", strict.metadata.tlsf_semantics == "Strict,Mealy");
 
-  ok &= expect ("exact normalization retained",
-                strict.metadata.tlsf_normalized_objective == strict.formula);
+  ok &= expect (
+      "exact normalization retained",
+      strict.formula == spot::parse_infix_psl ("a -> ((x && (y W !b)) && (((G b) && c) -> z))").f);
 
   bool finite_rejected = false;
   try {
@@ -203,9 +210,10 @@ MAIN {
     const auto captured = acacia::tlsf_frontend::parse_with_value_origins (count.tlsf_source);
     const auto* origins = captured.value_origins;
     ok &= expect ("count worker captures equivalent conversion",
-                  origins && origins->complete &&
-                      captured.formula == encoded.formula && captured.inputs == encoded.inputs &&
-                      captured.outputs == encoded.outputs);
+                  origins && origins->complete && captured.formula == encoded.formula &&
+                      captured.metadata.tlsf_normalized_objective ==
+                          encoded.metadata.tlsf_normalized_objective &&
+                      captured.inputs == encoded.inputs && captured.outputs == encoded.outputs);
     ok &= expect_family_views (captured, true);
     const auto* bus = origins ? origins->buses : nullptr;
     ok &= expect ("count worker owns the encoded bus record",
@@ -219,6 +227,15 @@ MAIN {
     ok &= expect ("count worker borrows ordinary parent conversion",
                   &borrowed == &count.objective && borrowed.ast == encoded.ast &&
                       !borrowed.value_origins && !mixed_local.ast);
+
+    count.objective.metadata.tlsf_declared_families.front ().members.resize (UINT16_MAX + 1U);
+    bool declined = false;
+    try {
+      count.prepare_objective (mixed_local, acacia::check_count_width);
+    } catch (const acacia::count_width_exceeded&) {
+      declined = true;
+    }
+    ok &= expect ("count worker checks an inherited index width", declined);
   }
 
   const auto mixed = acacia::tlsf_frontend::parse (R"TLSF(
@@ -255,11 +272,10 @@ MAIN {
       enum_typed.inputs ==
           std::vector<std::string> ({"ready", "lock_0", "lock_1", "req_0", "req_1",
                                      "state_0", "state_1"}));
-  ok &= expect (
-      "enum validity follows TLSF invariant semantics",
-      enum_typed.formula.find (
-          "G (!state_0 && !state_1 || !state_0 && state_1 || state_0 && !state_1)") !=
-          std::string::npos);
+  ok &= expect ("enum validity follows TLSF invariant semantics",
+                enum_typed.metadata.tlsf_normalized_objective.find (
+                    "G (!state_0 && !state_1 || !state_0 && state_1 || state_0 && !state_1)") !=
+                    std::string::npos);
 
   const auto strict_enum = acacia::tlsf_frontend::parse (R"TLSF(
 INFO { TITLE: "strict enum" SEMANTICS: Strict,Mealy TARGET: Mealy }
@@ -275,10 +291,9 @@ MAIN {
   GUARANTEE { G ok; }
 }
 )TLSF");
-  ok &= expect (
-      "strict enum roles, wildcard, and multiple valuations follow TLSF",
-      strict_enum.formula ==
-          "!response_0 W !(request_0 && !request_1 || request_0 && request_1) && (G "
-          "(request_0 && !request_1 || request_0 && request_1) -> G ok)");
+  ok &= expect ("strict enum roles, wildcard, and multiple valuations follow TLSF",
+                strict_enum.metadata.tlsf_normalized_objective ==
+                    "!response_0 W !(request_0 && !request_1 || request_0 && request_1) && (G "
+                    "(request_0 && !request_1 || request_0 && request_1) -> G ok)");
   return ok ? 0 : 1;
 }

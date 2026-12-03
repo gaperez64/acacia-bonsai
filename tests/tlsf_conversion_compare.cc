@@ -119,15 +119,14 @@ namespace legacy {
       }
     }
 
-    value.formula = std::move (result.preprocessed_ltl);
-    value.metadata.tlsf_normalized_objective = value.formula;
+    value.metadata.tlsf_normalized_objective = std::move (result.preprocessed_ltl);
     value.inputs = std::move (result.inputs);
     value.outputs = std::move (result.outputs);
     // Stable serialization convention only; TLSF does not define a total AP
     // order.  Scalars precede ordinary and enum buses, source declarations are
     // reversed within each group, and bus members retain ascending index order.
     // Indexed-family provenance uses the same member order.
-    if (value.formula.empty ())
+    if (value.metadata.tlsf_normalized_objective.empty ())
       throw std::runtime_error ("TLSF conversion produced an empty formula");
     return value;
   }
@@ -145,10 +144,9 @@ namespace {
   bool equal (const specification& a, const specification& b) {
     const auto& x = a.metadata;
     const auto& y = b.metadata;
-    if (a.formula != b.formula || a.inputs != b.inputs || a.outputs != b.outputs ||
-        x.source_format != y.source_format || x.tlsf_semantics != y.tlsf_semantics ||
-        x.tlsf_target != y.tlsf_target || x.tlsf_effective_target != y.tlsf_effective_target ||
-        x.tlsf_gr_level != y.tlsf_gr_level ||
+    if (a.inputs != b.inputs || a.outputs != b.outputs || x.source_format != y.source_format ||
+        x.tlsf_semantics != y.tlsf_semantics || x.tlsf_target != y.tlsf_target ||
+        x.tlsf_effective_target != y.tlsf_effective_target || x.tlsf_gr_level != y.tlsf_gr_level ||
         x.tlsf_normalized_objective != y.tlsf_normalized_objective ||
         x.tlsf_indexed_families ().size () != y.tlsf_indexed_families ().size ())
       return false;
@@ -239,7 +237,7 @@ int main (int argc, char** argv) {
       std::cout << wall << '\t' << seconds << '\t' << usage.ru_maxrss << '\t'
                 << legacy::passes[0].wall << '\t' << legacy::passes[0].cpu << '\t'
                 << legacy::passes[1].wall << '\t' << legacy::passes[1].cpu << '\n';
-      return result.formula.empty ();
+      return result.metadata.tlsf_normalized_objective.empty ();
     }
     if (argc != 2)
       throw std::runtime_error (

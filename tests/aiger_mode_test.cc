@@ -23,8 +23,8 @@ int main (int argc, char** argv) {
   try {
     // Empty objectives require mode rejection before parsing, eligibility or solver work.
     if (entry == "legacy")
-      run_ltl ({}, {}, 1, 1, 1, "", {}, spot::postprocessor::Small, spot::postprocessor::High,
-               SPOT_FAST_OFF, acacia::game_backend::backward,
+      run_ltl ({}, {}, 1, 1, 1, nullptr, "", {}, spot::postprocessor::Small,
+               spot::postprocessor::High, SPOT_FAST_OFF, acacia::game_backend::backward,
                synthesis ? std::make_optional<std::string> ("unused.aag") : std::nullopt, {},
                acacia::automaton_provider::frozen_graph, acacia::candidate_mode::only, true, 0, {},
                weakening_mode::basic, nullptr, 1, false, mode);

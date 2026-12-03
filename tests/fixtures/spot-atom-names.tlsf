@@ -1,0 +1,6 @@
+INFO { TITLE: "atom names" SEMANTICS: Moore TARGET: Moore }
+MAIN {
+  INPUTS { Freq; M; }
+  OUTPUTS { TRUE; }
+  GUARANTEE { (Freq && M) -> TRUE; }
+}

@@ -1,3 +1,4 @@
+#include "tlsf_parenthesized.hh"
 #include <unordered_map>
 
 #include <charconv>
@@ -5,7 +6,6 @@
 #include <fstream>
 #include <iostream>
 #include <set>
-#include <spot/tl/parse.hh>
 #include <spot/twa/twagraph.hh>
 #include <spot/twaalgos/aiger.hh>
 #include <spot/twaalgos/translate.hh>
@@ -109,9 +109,7 @@ int main (int argc, char** argv) {
     text << source.rdbuf ();
     // Retain TARGET: the emitted circuit has already undone Mealy lowering.
     const auto spec = tlsf::convert (text.str (), nullptr);
-    auto parsed = spot::parse_infix_psl (spec.preprocessed_ltl);
-    if (!parsed.f || !parsed.errors.empty ())
-      throw std::runtime_error ("cannot parse specification objective");
+    const auto objective = parse_parenthesized (spec.ast.get ());
 
     std::ifstream circuit_file (argv[2]);
     std::string header, kind, extra;
@@ -143,7 +141,7 @@ int main (int argc, char** argv) {
         reachable_behavior (*circuit, dict, spec.effective_target == "Moore", max_states);
     spot::translator translator (behavior->get_dict ());
     translator.set_type (spot::postprocessor::BA);
-    const auto violation = translator.run (spot::formula::Not (parsed.f));
+    const auto violation = translator.run (spot::formula::Not (objective));
     if (violation->intersects (behavior)) {
       std::cout << "failed_verification\n";
       return 1;

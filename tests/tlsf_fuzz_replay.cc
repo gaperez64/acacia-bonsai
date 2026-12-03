@@ -183,9 +183,6 @@ namespace {
       return 77;
     std::vector<TlsfDpaFormulaNode> nodes;
     const auto root = dag (tlsf_ast_root (spec.ast.get ()), names, nodes);
-    const auto parsed = spot::parse_infix_psl (spec.formula);
-    if (!parsed.f || !parsed.errors.empty ())
-      return 77;
 
     if (property == "2") {
       const auto input = work / "spec.tlsf", output = work / "syfco.ltl",
@@ -224,14 +221,14 @@ namespace {
       }
       const auto [inputs, outputs] = partition (part);
       spot::translator translate;
-      if (translate.run (parsed.f)->num_states () > max_states ||
+      if (translate.run (spec.formula)->num_states () > max_states ||
           translate.run (formula)->num_states () > max_states)
         return 77;
       // P2: Both conversions must preserve the declared game alphabet and
       // denote the same infinite-word language in the effective Mealy frame.
       if (!(inputs == std::set<std::string> (spec.inputs.begin (), spec.inputs.end ()) &&
             outputs == std::set<std::string> (spec.outputs.begin (), spec.outputs.end ()) &&
-            spot::are_equivalent (parsed.f, formula)))
+            spot::are_equivalent (spec.formula, formula)))
         std::abort ();
       return 0;
     }
@@ -267,7 +264,7 @@ namespace {
     if (!imported.automaton || imported.status.code != TLSF_DPA_OK)
       throw std::runtime_error ("unexpected DPA import status");
     spot::translator translate (imported.automaton->get_dict ());
-    const auto reference = translate.run (parsed.f);
+    const auto reference = translate.run (spec.formula);
     if (reference->num_states () > max_states)
       return 77;
     // P3: Construction and the production label/acceptance importer must

@@ -51,3 +51,5 @@ expect 1 UNREALIZABLE -f 'G(o) & G(!o)' -i '' -o o
 expect 1 UNREALIZABLE -f 'false & (i | o)' -i i -o o
 expect_diagnostic 3 "output value '.outputs' is a partition marker" \
     -f 'G(i)' -i i -o .outputs
+expect_diagnostic 3 "input value '.inputs' is a partition marker" \
+    --arms real:small:backward -f '(' -i .inputs -o o
