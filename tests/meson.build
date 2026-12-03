@@ -78,6 +78,8 @@ test ('symcount-verdicts', py,
       suite : ['unit', 'symcount'], depends : [symcount_exe, ab_exe], timeout : 120)
 
 if get_option ('acacia_tlsf_corpus_dir') != ''
+  test ('symcount-obligation-width', py, args : [files ('check-symcount-obligation.py'), ab_exe],
+        suite : ['corpus'], timeout : 600, is_parallel : false)
   test ('symcount-corpus-verdicts', py,
         args : [files ('check-symcount.py'), symcount_exe,
                 get_option ('acacia_tlsf_corpus_dir')],
@@ -723,6 +725,24 @@ tlsf_frontend_test = executable (
 test ('tlsf-frontend', tlsf_frontend_test, args : files ('fixtures/encoded-fold.tlsf'),
       suite : ['unit', 'tlsf'])
 
+tlsf_spot_test = executable (
+  'tlsf-spot-test', ['tlsf_spot_test.cc', '../src/tlsf_frontend.cc'],
+  include_directories : inc,
+  dependencies : [tlsf_native.get_variable ('tlsf_internal_dep'), spot_dep, bddx_dep])
+test ('tlsf-spot', tlsf_spot_test, args : files ('fixtures/spot-atom-names.tlsf'),
+      suite : ['unit', 'tlsf'])
+tlsf_spot_compare = executable (
+  'tlsf-spot-compare', ['../benchmarking/tlsf_spot_compare.cc', '../src/tlsf_frontend.cc'],
+  include_directories : inc,
+  dependencies : [tlsf_native.get_variable ('tlsf_internal_dep'), spot_dep, bddx_dep])
+test ('tlsf-spot-fixtures', tlsf_spot_compare,
+      args : [meson.current_source_dir () / 'fixtures', meson.current_source_dir () / 'tlsf',
+              meson.project_source_root () / 'examples'], suite : ['unit', 'tlsf'])
+if get_option ('acacia_tlsf_corpus_dir') != ''
+  test ('tlsf-spot-corpus', tlsf_spot_compare, args : [get_option ('acacia_tlsf_corpus_dir')],
+        suite : ['corpus'], timeout : 600, is_parallel : false)
+endif
+
 restriction_prepass_test = executable (
   'restriction-prepass-test', 'restriction_prepass_test.cc',
   '../src/solver/restriction_prepass.cc', '../src/tlsf_frontend.cc',
@@ -762,8 +782,8 @@ test ('encoded-count', py,
               files ('fixtures/encoded-fold.tlsf')],
       suite : ['unit', 'symcount'], timeout : 300)
 controller_check = executable (
-  'controller-check', 'controller_check.cc',
-  dependencies : tlsf_deps + [spot_dep, bddx_dep],
+  'controller-check', 'controller_check.cc', include_directories : inc,
+  dependencies : [tlsf_native.get_variable ('tlsf_internal_dep'), spot_dep, bddx_dep],
 )
 test ('aiger-abc-cli', py,
       args : [files ('check-aiger-abc.py'), ab_exe, have_abc ? 'true' : 'false'],
@@ -1152,6 +1172,7 @@ obligation_helper_test = executable (
   'obligation-helper-test',
   ['obligation_helper_test.cc', '../src/solver/obligation_helper.cc',
    '../src/solver/mealy_to_moore.cc'],
+  objects : ab_exe.extract_objects ('tlsf_frontend.cc'),
   include_directories : inc, dependencies : [spot_dep, bddx_dep] + tlsf_deps)
 test ('obligation-helper', obligation_helper_test, suite : ['unit', 'obligation'])
 if host_machine.system () == 'linux'

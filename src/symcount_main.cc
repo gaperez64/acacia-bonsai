@@ -5,6 +5,7 @@
 #include "solver/bounded_subprocess.hh"
 #include "solver/encoded_family.hh"
 #include "solver/symmetric_count.hh"
+#include "symcount_arm.hh"
 #include "tlsf_frontend.hh"
 
 #include <cstdio>
@@ -14,7 +15,6 @@
 #include <iostream>
 #include <optional>
 #include <sstream>
-#include <spot/tl/parse.hh>
 #include <sys/mman.h>
 
 namespace {
@@ -94,27 +94,11 @@ int main (int argc, char** argv) {
   try {
     std::ifstream input (argv[1], std::ios::binary);
     if (not input)
-      throw std::runtime_error (std::string ("unable to open TLSF file: ") + argv[1]);
+      throw std::runtime_error ("unable to open TLSF file");
     std::ostringstream buffer;
     buffer << input.rdbuf ();
     const auto source = std::move (buffer).str ();
-    const auto spec = [&] {
-      try {
-        return tlsf_frontend::parse (source);
-      } catch (const std::exception& e) {
-        throw std::runtime_error (std::string ("unable to convert TLSF file ") + argv[1]
-                                  + ": " + e.what ());
-      }
-    } ();
-    // Check before Spot parses a conjunction too large for its uint16_t arity.
-    for (const auto& f : spec.metadata.tlsf_indexed_families ())
-      if (f.members.size () > UINT16_MAX) {
-        std::puts ("DECLINED reason=index count exceeds uint16_t");
-        return EXIT_CODE_UNKNOWN;
-      }
-    auto parsed = spot::parse_infix_psl (spec.formula);
-    if (parsed.format_errors (std::cerr))
-      return EXIT_CODE_ERROR;
+    const auto spec = tlsf_frontend::parse (source, check_count_width);
     using namespace std::chrono_literals;
     bound.deadline_mono_ns = phase_clock (CLOCK_MONOTONIC) + (120s / 1ns);
     symcount::result r;
@@ -122,9 +106,9 @@ int main (int argc, char** argv) {
     bool retry_encoded = false;
     for (bool guarded : {false, true}) {
       if (not guarded or not retry_sizes.empty ()) {
-        auto physical = symcount::solve (parsed.f, spec.inputs, spec.outputs,
-                                         spec.metadata.tlsf_indexed_families (), bound,
-                                         guarded, &retry_sizes);
+        auto physical =
+            symcount::solve (spec.formula, spec.inputs, spec.outputs,
+                             spec.metadata.tlsf_indexed_families (), bound, guarded, &retry_sizes);
         if (not guarded or physical.outcome != verdict::declined or physical.n == r.n)
           r = std::move (physical);
       }
@@ -142,8 +126,11 @@ int main (int argc, char** argv) {
     const auto code = report (r, line, sizeof line);
     std::fputs (line, stdout);
     return code;
+  } catch (const count_width_exceeded& e) {
+    std::printf ("DECLINED reason=%s\n", e.what ());
+    return EXIT_CODE_UNKNOWN;
   } catch (const std::exception& e) {
-    std::fprintf (stderr, "acacia-symcount: %s\n", e.what ());
+    std::fprintf (stderr, "acacia-symcount: %s: %s\n", argv[1], e.what ());
     return EXIT_CODE_ERROR;
   }
 }

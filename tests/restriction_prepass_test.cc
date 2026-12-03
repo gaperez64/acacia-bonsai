@@ -60,7 +60,7 @@ int main () {
     check (items.size () == 1 && items[0].values.size () == 3);
     check (candidates (spec.metadata, spec.outputs, false).empty ());
     const auto rewritten =
-        substitute (parse (spec.formula), items[0].values, spec.inputs, spec.outputs, true);
+        substitute (spec.formula, items[0].values, spec.inputs, spec.outputs, true);
     const auto expected = std::string (semantics) == "Mealy"
                               ? "a_0 -> (b_0 & ((G a_0 & a_0) -> (G b_1 & b_2)))"
                               : "a_0 -> (b_0 & (b_1 W !a_0) & ((G a_0 & a_0) -> b_2))";

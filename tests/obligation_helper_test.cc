@@ -2,6 +2,7 @@
 
 #include "solver/controller_check.hh"
 #include "solver/scope_memory.hh"
+#include "symcount_arm.hh"
 
 #include <algorithm>
 #include <cstdlib>
@@ -48,6 +49,31 @@ namespace {
     const auto parsed = spot::parse_infix_psl (text);
     require (parsed.f && parsed.errors.empty (), "parse failed");
     return parsed.f;
+  }
+
+  void check_symcount_width_decline () {
+    using namespace acacia;
+    arg_parse_result args;
+    args.original_tlsf_prepared = args.tlsf_specified = true;
+    args.objective.formula = spot::formula::tt ();
+    auto& metadata = args.objective.metadata;
+    metadata.tlsf_has_indexed_conjunction = true;
+    metadata.tlsf_declared_families.emplace_back ().members.resize (UINT16_MAX + 1U);
+
+    obligation::control channel;
+    tlsf_frontend::specification local;
+    for (bool with_helper : {false, true}) {
+      try {
+        prepare_count_objective (
+            args, local, with_helper ? &channel : nullptr,
+            [&] (const auto& spec) { obligation::publish_eligibility (&channel, spec.formula); });
+        require (false, "symcount accepted an oversized family");
+      } catch (const count_width_exceeded&) {
+        require (channel.eligible.load () == (with_helper ? obligation::eligibility::eligible
+                                                          : obligation::eligibility::pending),
+                 "symcount width decline lost obligation eligibility");
+      }
+    }
   }
 
   void check_memory_share () {
@@ -122,6 +148,7 @@ namespace {
 }
 
 int main () {
+  check_symcount_width_decline ();
   acacia::phase_records_start_writer ();
   acacia::worker_record accounting;
   accounting.pid = getpid ();

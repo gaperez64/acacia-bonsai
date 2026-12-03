@@ -5,6 +5,7 @@
 #include "formula_normalize.hh"
 #include "parity/game.hh"
 #include "phase_records.hh"
+#include <unordered_map>
 
 #include <algorithm>
 #include <bit>
@@ -14,7 +15,6 @@
 #include <map>
 #include <set>
 #include <spot/tl/apcollect.hh>
-#include <spot/tl/parse.hh>
 #include <spot/tl/print.hh>
 #include <spot/twa/formula2bdd.hh>
 #include <spot/twaalgos/game.hh>
@@ -22,7 +22,6 @@
 #include <spot/twaalgos/parity.hh>
 #include <spot/twaalgos/translate.hh>
 #include <stdexcept>
-#include <unordered_map>
 
 namespace acacia::symcount {
   constexpr auto absent = encoded_alphabet::absent;
@@ -626,10 +625,8 @@ namespace acacia::symcount {
             return;
         }
       }
-      const auto raw = spot::parse_infix_psl (a.alphabet.cert.objective);
-      if (not raw.f or not raw.errors.empty ())
-        throw std::runtime_error ("invalid encoded objective");
-      check_lifted_language (a, a.system_wins ? formula::Not (raw.f) : raw.f);
+      const auto& raw = a.alphabet.cert.objective;
+      check_lifted_language (a, a.system_wins ? formula::Not (raw) : raw);
     }
 
     result run (const spot::formula& spec, const std::vector<std::string>& inputs,
@@ -1478,7 +1475,7 @@ namespace acacia::symcount {
     return last;
   }
 
-  result solve_encoded (const std::string& objective, const std::vector<std::string>& inputs,
+  result solve_encoded (const spot::formula& objective, const std::vector<std::string>& inputs,
                         const std::vector<std::string>& outputs,
                         const symmetry::encoded_certificate& cert, const limits& bound,
                         encoded_auditor audit, bool guarded) {

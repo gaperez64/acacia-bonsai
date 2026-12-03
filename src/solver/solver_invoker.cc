@@ -50,7 +50,6 @@
 #include <ranges>
 #include <spot/misc/optionmap.hh>
 #include <spot/tl/formula.hh>
-#include <spot/tl/parse.hh>
 #include <spot/twa/twagraph.hh>
 #include <spot/twaalgos/aiger.hh>
 #include <spot/twaalgos/hoa.hh>
@@ -66,15 +65,6 @@
 namespace {
 #define ACACIA_DIAG_STRINGIFY_INNER(x) #x
 #define ACACIA_DIAG_STRINGIFY(x) ACACIA_DIAG_STRINGIFY_INNER (x)
-
-  spot::formula parse_ltl_string (const std::string& input) {
-    try {
-      return acacia::formula_input::parse (input);
-    } catch (const std::runtime_error& e) {
-      error (EXIT_CODE_ERROR, "%s", e.what ());
-      throw;
-    }
-  }
 
   using utils::push_aps;
 
@@ -1114,8 +1104,8 @@ void validate_ltl_partition (const std::vector<std::string>& input_aps,
 
 bool run_ltl (std::vector<std::string> input_aps, std::vector<std::string> output_aps,
               VECTOR_ELT_T opt_k, VECTOR_ELT_T opt_kmin, VECTOR_ELT_T opt_kinc,
-              std::string formula, std::optional<UNREAL_X_T> check_unreal,
-              TRANSLATION_PREF_T translation_pref,
+              spot::formula spot_formula, const std::string& source_text,
+              std::optional<UNREAL_X_T> check_unreal, TRANSLATION_PREF_T translation_pref,
               spot::postprocessor::optimization_level translation_effort, SPOT_FAST_T spot_fast,
               acacia::game_backend backend, const std::optional<std::string>& synth_fname,
               const specification_metadata& metadata, acacia::automaton_provider provider,
@@ -1178,8 +1168,6 @@ bool run_ltl (std::vector<std::string> input_aps, std::vector<std::string> outpu
   }
 #endif
 
-  validate_ltl_partition (input_aps, output_aps);
-  spot::formula spot_formula = parse_ltl_string (formula);
   const bool restrictions = restriction_prepass && !synth_fname &&
                             metadata.source_format == "tlsf" &&
                             metadata.tlsf_effective_target == "Mealy" &&
@@ -1187,16 +1175,17 @@ bool run_ltl (std::vector<std::string> input_aps, std::vector<std::string> outpu
                             (!check_unreal || *check_unreal == UNREAL_X_FORMULA);
   spot::formula restriction_objective = restrictions ? spot_formula : nullptr;
   acacia::unreal_witnesses::records weakening_records;
-  weakening_records.bind_source (formula, input_aps, output_aps);
+  weakening_records.bind_source (source_text, input_aps, output_aps);
   weakening_records.event ("weakening_requested_mode", weakening == weakening_mode::off
                                                            ? "\"mode\":\"off\""
                                                            : "\"mode\":\"basic\"");
   const auto try_restrictions = [&] {
     const auto solve = [&] (spot::formula restricted) {
       const bool proof =
-          run_ltl (input_aps, output_aps, opt_k, opt_kmin, opt_kinc, spot::str_psl (restricted),
-                   check_unreal, translation_pref, translation_effort, spot_fast, backend,
-                   std::nullopt, metadata, provider, candidate, false, diagnostic_deadline_ns,
+          run_ltl (input_aps, output_aps, opt_k, opt_kmin, opt_kinc, restricted,
+                   weakening_records ? spot::str_psl (restricted) : "", check_unreal,
+                   translation_pref, translation_effort, spot_fast, backend, std::nullopt,
+                   metadata, provider, candidate, false, diagnostic_deadline_ns,
                    diagnostic_source_sha256, weakening_mode::off, nullptr, 1);
       return proof ? (check_unreal ? EXIT_CODE_UNREAL : EXIT_CODE_REAL) : EXIT_CODE_UNKNOWN;
     };

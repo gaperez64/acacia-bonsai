@@ -1,13 +1,13 @@
-#include "tlsf_frontend.hh"
 #include "solver/bounded_subprocess.hh"
 #include "solver/encoded_family.hh"
 #include "solver/realizability_simplify.hh"
+#include "tlsf_frontend.hh"
 
 #include <cstring>
 #include <fstream>
 #include <iostream>
 #include <span>
-#include <spot/tl/parse.hh>
+#include <spot/tl/print.hh>
 #include <sstream>
 #include <string>
 #include <sys/mman.h>
@@ -120,18 +120,10 @@ int main (int argc, char** argv) {
       return 0;
     }
     const auto parsed = acacia::tlsf_frontend::load (argv[apply_rsimp ? 2 : 1]);
-    if (apply_rsimp) {
-      auto formula = spot::parse_infix_psl (
-          parsed.formula, spot::default_environment::instance (), false, false);
-      if ((not formula.f) or (not formula.errors.empty ())) {
-        formula.format_errors (std::cerr);
-        return 1;
-      }
-      acacia::realizability::apply_simplifier (formula.f, parsed.inputs);
-      std::cout << formula.f;
-    }
-    else
-      std::cout << parsed.formula;
+    auto formula = parsed.formula;
+    if (apply_rsimp)
+      acacia::realizability::apply_simplifier (formula, parsed.inputs);
+    std::cout << formula;
     std::cout.put ('\0');
     print_list (parsed.inputs);
     print_list (parsed.outputs);

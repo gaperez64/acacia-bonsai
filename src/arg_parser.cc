@@ -425,7 +425,7 @@ void process_formula_file (const std::string& arg, arg_parse_result& result) {
     error (EXIT_CODE_ERROR, "Error: unable to open file %s\n", arg.c_str ());
   std::stringstream buffer;
   buffer << file.rdbuf ();
-  result.objective.formula = buffer.str ();
+  result.ltl_text = buffer.str ();
 }
 
 void process_tlsf_file (const std::string& arg, arg_parse_result& result) {
@@ -527,7 +527,7 @@ arg_parse_result arg_parser (int argc, char** argv) {
       case 'f':
         if (retval.tlsf_specified)
           error (EXIT_CODE_ERROR, "Error: -f/-F and -T/--tlsf are mutually exclusive.\n");
-        retval.objective.formula = optarg;
+        retval.ltl_text = optarg;
         retval.formula_specified = true;
         break;
       case 'r':
@@ -1082,7 +1082,7 @@ arg_parse_result arg_parser (int argc, char** argv) {
           << "{\"arm\":\"legacy\",\"stage\":\"tlsf_conversion\",\"status\":\"unavailable\"}\n";
     }
   }
-  if (not retval.tlsf_specified && retval.objective.formula.empty ())
+  if (not retval.tlsf_specified && retval.ltl_text.empty ())
     error (EXIT_CODE_ERROR,
            "Error: a formula or TLSF specification must be specified (-f, -F, or -T).\n");
   if (not retval.tlsf_specified && not retval.inputs_specified)

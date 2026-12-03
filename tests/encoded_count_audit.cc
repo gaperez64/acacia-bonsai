@@ -201,7 +201,8 @@ int main (int argc, char** argv) {
       return 3;
     }
   }
-  const auto mismatched = symcount::solve_encoded ("true", spec.inputs, spec.outputs, *cert);
+  const auto mismatched =
+      symcount::solve_encoded (spot::formula::tt (), spec.inputs, spec.outputs, *cert);
   auto reordered = spec.inputs;
   std::reverse (reordered.begin (), reordered.end ());
   const auto wrong_order = symcount::solve_encoded (spec.formula, reordered, spec.outputs, *cert);

@@ -80,6 +80,7 @@ struct arg_parse_result {
     bool aiger_abc = ACACIA_HAVE_ABC;
     acacia::parity_route::mealy_reduction parity_mealy_reduction =
         acacia::parity_route::default_mealy_reduction;
+    std::string ltl_text;
     bool formula_specified = false;
     bool inputs_specified = false;
     bool outputs_specified = false;
@@ -92,14 +93,16 @@ struct arg_parse_result {
     bool legacy_available = true;
 
     const acacia::tlsf_frontend::specification& prepare_objective (
-        acacia::tlsf_frontend::specification& child_local) const {
+        acacia::tlsf_frontend::specification& child_local,
+        acacia::tlsf_frontend::metadata_check check = nullptr) const {
       if (tlsf_specified && !original_tlsf_prepared) {
-        child_local = acacia::tlsf_frontend::parse (tlsf_source);
+        child_local = acacia::tlsf_frontend::parse (tlsf_source, check);
         return child_local;
       }
+      if (check)
+        check (objective.metadata);
       return objective;
     }
-
 };
 
 arg_parse_result arg_parser (int argc, char** argv);

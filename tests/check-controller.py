@@ -98,6 +98,10 @@ MAIN { INPUTS { request; } OUTPUTS { grant; } GUARANTEE { G !grant; } }
             circuit.write_text(f"aag 2 1 1 1 0\n2\n4 0 {reset}\n4\n"
                                "i0 request\no0 grant\nc\n")
             assert "reset" in check("verify_unsupported").stderr
+        # Both inputs high require the output named true to be high.
+        spec.write_text((Path(__file__).parent / "fixtures/spot-atom-names.tlsf").read_text())
+        circuit.write_text("aag 2 2 0 1 0\n2\n4\n0\ni0 freq\ni1 m\no0 true\nc\n")
+        check("failed_verification")
     print("Controller checks and negative controls passed")
 
 
