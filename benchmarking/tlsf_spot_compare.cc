@@ -39,7 +39,7 @@ namespace {
     size_t bytes;
     // Time the same unquoted print-and-parse path used in the original benchmark.
     const auto old_path = [&] {
-      return parse_printed_objective (reinterpret_cast<const Node*> (root), &bytes);
+      return parse_printed_objective (reinterpret_cast<const Node*> (root), false, &bytes);
     };
     const auto new_path = [&] { return acacia::tlsf_frontend::from_ast (root); };
     // Alternate order. Each timed result releases its Spot nodes before the next build.

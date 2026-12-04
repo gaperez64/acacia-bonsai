@@ -132,9 +132,9 @@ MAIN {
   GUARANTEE { z; }
 }
 )TLSF");
-  ok &=
-      expect ("strict sections follow TLSF weak-until semantics",
-              strict.metadata.tlsf_normalized_objective == "a -> x && y W !b && (G b && c -> z)");
+  ok &= expect (
+      "strict sections follow TLSF weak-until semantics",
+      strict.metadata.tlsf_normalized_objective == "a -> x && (y W !b) && (G b && c -> z)");
   ok &= expect ("strict metadata", strict.metadata.tlsf_semantics == "Strict,Mealy");
 
   ok &= expect (
@@ -293,7 +293,7 @@ MAIN {
 )TLSF");
   ok &= expect ("strict enum roles, wildcard, and multiple valuations follow TLSF",
                 strict_enum.metadata.tlsf_normalized_objective ==
-                    "!response_0 W !(request_0 && !request_1 || request_0 && request_1) && (G "
+                    "(!response_0 W !(request_0 && !request_1 || request_0 && request_1)) && (G "
                     "(request_0 && !request_1 || request_0 && request_1) -> G ok)");
   return ok ? 0 : 1;
 }

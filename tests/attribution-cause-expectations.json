@@ -743,6 +743,10 @@
     "cause": "TLSF_PIPELINE_INVALID",
     "telemetry": "STOPPED/error"
   },
+  "subprojects/tlsf-tools/src/lib/pipeline.c | pipeline_status | TLSF_PIPELINE_LIMIT | \"semantics\" | \"out of memory\" | 0": {
+    "cause": "TLSF_PIPELINE_LIMIT",
+    "telemetry": "STOPPED/resource"
+  },
   "subprojects/tlsf-tools/src/lib/pipeline.c | pipeline_status | TLSF_PIPELINE_DECLINED | \"semantics\" | \"unsupported semantics\" | 0": {
     "cause": "TLSF_PIPELINE_DECLINED",
     "telemetry": "DECLINE/applicability"
@@ -3063,8 +3067,8 @@
     "cause": "FailureKind::unsupported_operator",
     "telemetry": "DECLINE/applicability"
   },
-  "subprojects/tlsf-tools/src/lib/pipeline_source.c | pipeline_error | spec->arena->cancelled && spec->arena->failed ? TLSF_PIPELINE_LIMIT : TLSF_PIPELINE_DECLINED | \"expand\" | \"TLSF expansion failed\" | 0": {
-    "cause": "spec->arena->cancelled && spec->arena->failed ? TLSF_PIPELINE_LIMIT : TLSF_PIPELINE_DECLINED",
+  "subprojects/tlsf-tools/src/lib/pipeline_source.c | pipeline_error | arena_failed(spec->arena) ? TLSF_PIPELINE_LIMIT : TLSF_PIPELINE_DECLINED | \"expand\" | \"TLSF expansion failed\" | 0": {
+    "cause": "arena_failed(spec->arena) ? TLSF_PIPELINE_LIMIT : TLSF_PIPELINE_DECLINED",
     "telemetry": "DECLINE/applicability or STOPPED/resource"
   },
   "subprojects/tlsf-tools/src/lib/gr1_lift.cc | Failure | TLSF_GR1_LIFT_ERROR | \"budget-memory\" | \"cannot measure frontend RSS\" | 0": {
