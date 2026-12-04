@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Build Spot formulas directly from the lowered TLSF syntax tree (#497).
+- Update the tlsf-tools pin to `942e058` (#498).
+
 ## 2.11.0 (2026-12-01)
 
 - Uses [posets 1.5](https://github.com/michaelcadilhac/posets/releases/tag/1.5)
@@ -10,25 +15,34 @@
   transfers in Lean, adds the `tlsfobf` obfuscator and optional value-origin capture.
   Several installed structs changed layout: rebuild from scratch.
 
-- New portfolio arm `both:symcount:spot`, on by default in the first `docker_default`
-  preset: a count-quotiented game for specs symmetric in a declared index family, with
-  Lean proofs of the quotient (#454, #457). It accepts symmetric current-letter
-  constraints as cardinality predicates (#482), decodes certified binary-encoded client
-  buses and lifts their strategies back with a mandatory check (#471), and decides local
-  orbits under one common guard after the ordinary classification declines. The standalone
-  `acacia-symcount` tool runs the same game. On SYNTCOMP26 at 17 s, master solves 1,414
-  inputs against 1,379 for 2.10.0 with no loss and no verdict conflict
-  (`final2-20261130`).
+- Add `both:symcount:spot` to the first `docker_default` preset. The arm solves
+  a count-quotiented game for specifications symmetric in a declared index
+  family, with Lean proofs of the quotient (#454, #457). It treats symmetric
+  current-letter constraints as cardinality predicates (#482). For supported
+  binary encodings of client buses, it verifies the encoding and decodes the
+  signals. It maps the strategy back to the original signals and checks it
+  against the converted objective (#471). If the arm cannot classify the
+  specification on its first attempt, it can retry when a common condition
+  guards the client constraints across all local orbits. The standalone
+  `acacia-symcount` tool runs the same game. At 17 s per SYNTCOMP26 input,
+  commit `9032c73f` solved 1,414 inputs against 1,379 for the 2.10.0 release
+  candidate, with no lost solves or conflicting verdicts (`final2-20261130`).
 
 - The parity OxiDD DPA construction budget no longer counts the count arm as a worker
   under scoped headroom, which had cost four inputs 2.10.0 decides (#489).
 
-- Under `-s`, a stalled controller extraction from the selected worker no longer times
-  out the run: the verdict is latched and a deadline-aware fallback, with memory
-  admission, may supply the controller (#469).
+- With `-s` and private staging on Linux, a second worker can supply a
+  controller for the same verdict if the first stalls during extraction.
+  The fallback runs within the invocation's memory and time limits (#469).
 
 - Add optional ABC controller reduction (`--aiger-abc on|off`) with bounded work and Spot fallback (#280).
-- Add `--parity-mealy-reduction`, defaulting to `reselect` under `-s` only. Reduction runs in a bounded subprocess with incumbent fallback; on all 433 realizable SYNTCOMP26 inputs it cuts total AND gates plus latches by 3.8%, shrinking 47 controllers and growing 3. The 43-input outlier panel cut 28.6% (#467, `strat467-20261124`).
+- Add `--parity-mealy-reduction`, defaulting to `reselect` under `-s` only.
+  Each reduction or reselection attempt runs in a bounded subprocess. The
+  solver replaces the current controller only if the new one has fewer AND
+  gates plus latches. The sweep attempted all 433 realizable SYNTCOMP26 inputs.
+  Across the 362 controllers verified in both runs, `reselect` reduced total
+  AND gates plus latches by 3.8%. Of those controllers, 47 shrank and 3 grew.
+  The reduction on the 43-input outlier panel was 28.6% (#467, `strat467-20261124`).
 - Fix overlapping component output metadata in decomposed Spot fast-path synthesis
   and check output partitions before AIGER encoding on every route (#466).
   Re-enable `--aiger-mode`'s `+dc` modifier; the default remains `isop`.

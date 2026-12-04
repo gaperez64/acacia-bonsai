@@ -23,13 +23,12 @@ python3 scripts/acacia-config.py meson-args "$preset"
 
 `docker_default` lists the configurations accepted by the Docker wrappers. Its
 first entry is also the Python build default. Names such as `best_…` are
-historical labels; use the group to find the current choices. The ordered slots
-are the six-arm default, its eight-arm forward-inclusive variant, the historical
-backward solver, and the previous second slot's six-arm GR(1) portfolio. The
-second slot changes only `default_arms` from the first, appending
-`real:small:forward` and `unreal:automaton:forward`. `list-presets --unique`
-lists one name for each distinct set of component options, ignoring the label
-used to record its origin.
+historical labels. The first preset has seven arms. The second differs only in
+`default_arms`, replacing `both:symcount:spot` with `real:small:forward` and
+`unreal:automaton:forward` for a total of eight. The third preset uses the
+backward solver and the fourth has six arms, including the GR(1) worker.
+`list-presets --unique` lists one name for each distinct set of component
+options, ignoring the label used to record its origin.
 
 [acacia-options.json](../config/acacia-options.json) defines the options;
 [acacia-presets.json](../config/acacia-presets.json) defines presets and groups.
@@ -105,21 +104,39 @@ signals. Raw LTL is Mealy; TLSF applies effective-Mealy lowering once and ordina
 controller conversion for Moore targets. Translation skips realizability
 simplification, decomposition, I/O swapping and extra timing shifts.
 
-`both:parity:oxidd` builds a tlsf-tools DPA from native TLSF. It tries the proved
-grammar first, retrying only unsupported creation with general Boolean Π2/Σ2
-construction. That general construction has offline checks on a recorded sample
-against a Lean-proved construction; other formulas rely on tests and that evidence.
-Both attempts share one construction deadline; resource declines do not retry.
-The completed DPA feeds an exact parity game and supports synthesis.
+`both:parity:oxidd` uses tlsf-tools to build a deterministic parity automaton
+(DPA) from native TLSF. The C implementation first admits Boolean combinations
+of syntactic safety formulas, co-safety formulas, `G(q)` and `F(r)`. For
+finite-window formulas `b`, the body `q` combines `b` and `F(b)` by
+conjunction and disjunction. The body `r` does the same with `b` and `G(b)`.
+Only an unsupported result during DPA creation triggers a retry with the
+general Boolean Π2/Σ2 grammar. Both attempts share the same deadline.
+
+Lean proves the reference construction. Offline checks compare the general C
+construction with that reference on a recorded sample. For other formulas,
+the implementation relies on tests and the sample results. The completed DPA
+feeds an exact parity game and supports synthesis.
 
 Production trusts completed parity results and controllers; independent
 checks run in tests.
 
 The process supervisor handles cancellation and invocation deadlines.
-`both:parity:spot` has no local wall allowance or solver-visible deadline.
-`both:parity:oxidd` limits construction and import together to 120 seconds or the
-earlier invocation deadline, then returns UNKNOWN. Workers use the obligation
-helper's address cap and soft RSS share: half the available cap divided by
-scheduled workers. Default `headroom` enforces shares only within an eighth of
-`memory.max`; without a readable cap it enforces `equal` at all times.
-Resource stops/declines supply no verdict; missing phase records stay unknown.
+`both:parity:spot` relies on the supervisor to limit the time spent solving.
+`both:parity:oxidd` sets its deadline to 120 seconds from the start of
+construction or the invocation deadline, whichever comes first. The worker
+checks it during import and between later solving and controller-encoding stages.
+
+Parity workers use the obligation helper's address-space cap. To set the soft
+RSS share, the supervisor divides half the available cap by the number of
+scheduled workers. It counts a slot for the obligation helper once it allocates
+the helper's shared control, even if the helper never runs. With a finite
+cgroup limit and `--parity-memory-share headroom`, OxiDD excludes
+`both:symcount:spot` when sizing its construction budget. The supervisor
+counts that arm for the runtime RSS share.
+
+On Linux, the supervisor enforces the default `headroom` share when
+`memory.current` is at or above seven-eighths of a finite `memory.max`. It
+enforces the `equal` share if either reading is unavailable or the limit
+is unbounded. A resource stop or a decline supplies no verdict. If all
+workers stop or decline without deciding, the invocation reports UNKNOWN.
+Missing phase records stay unknown.

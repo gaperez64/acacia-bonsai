@@ -5,7 +5,8 @@ build dependencies; Boomslang includes the Python module, Spot and Jupyter.
 
 ## Build and run the CLI
 
-On the host:
+The release workflow publishes the CLI image for `linux/amd64`. On a host that
+can run that platform, pull the image and start a named container.
 
 ```sh
 docker pull ghcr.io/gaperez64/acacia-bonsai:latest
@@ -38,8 +39,8 @@ preset=$(python3 scripts/acacia-config.py list-group docker_default | sed -n '2p
 
 ## Write a controller
 
-Inside the container, send the ASCII AIGER controller to stdout and diagnostics
-to stderr:
+Inside the container, the synthesis wrapper writes the ASCII AIGER controller
+to stdout and sends the verdict and diagnostics to stderr.
 
 ```sh
 ./scripts/acacia-synthesis.sh --tlsf < examples/realizable.tlsf > controller.aag

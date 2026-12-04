@@ -7,8 +7,9 @@ and the previous guide are archived in docs-20261122.
 
 ## Try a small run
 
-Use the [debug build](../README.md#build). These two checked-in inputs need
-neither a downloaded corpus nor systemd:
+Use the [debug build](../README.md#build) with the two checked-in inputs.
+This example runs without systemd or a corpus download. The plots require
+Matplotlib. Omit `--out-prefix` and its argument for a Markdown-only report.
 
 ```bash
 build_dir=${ACACIA_BUILD_DIR:-build}
@@ -45,10 +46,11 @@ Write raw rows, logs, route records, proofs, thermal samples and plots to ignore
 `_bm-logs*/` directories or outside the checkout from the start. Preserve original
 observations and correction sidecars together.
 
-Close campaigns with `scripts/acacia-evidence.py`: pack, publish to an authorized
-durable location, read back and verify, then register URL, SHA-256, status and
-provenance in [evidence-index.tsv](evidence-index.tsv). Partial campaigns stay
-partial. Restore evidence with:
+Use the `pack` subcommand of `scripts/acacia-evidence.py` to create the campaign
+archive. Upload it to an authorized durable location, then download the published
+copy and check it against the archive's SHA-256 with `verify`. Use `index-add`
+to record the URL, SHA-256, status and provenance in [evidence-index.tsv](evidence-index.tsv).
+Keep partial campaigns marked partial. Use `fetch` to restore an archive.
 
 ```sh
 python3 -s scripts/acacia-evidence.py fetch --campaign ID --dest DIR
@@ -219,7 +221,8 @@ A binary can have several labels, each measured and verified independently.
 Unknown/repeated labels and malformed quoting are errors; omitted labels get no
 extra arguments. The runner never invokes a shell or passes these arguments to
 the checker. `run.json` keeps supplied entries and parsed `solver_args`.
-Acacia rejects unsafe `+dc` modes (#466); see the
+Append `+dc` to the `--aiger-mode` value to use output don't-cares. The
+output-partition fix in #466 restored `+dc` for decomposed synthesis. See the
 [CLI guide](../docs/cli.md#write-a-controller). Compare `--parity-mealy-reduction`
 (default `reselect`, `-s` only) the same way, through labelled arguments.
 Resolve members through the registry:
@@ -269,9 +272,11 @@ The checker requires the declared I/O names and explores reachable latches from
 zero using BDD edges. It checks Moore independence and empty intersection with a
 fresh negated-objective translation. It trusts Spot's parser/BDDs/translation and
 the shared TLSF conversion, without trusting solver verdicts or proofs.
-`--verify-max-states` defaults to 200000; exceeding it, explicit AIGER 1.9 reset
-fields or parser limitations return unsupported, never verified. Timeouts remain
-inconclusive. See `--help` for output columns and checker limits.
+`--verify-max-states` defaults to 200,000 reachable latch states. The checker
+reports `verify_unsupported` if it exceeds that limit or encounters explicit
+AIGER 1.9 latch reset fields. The runner records other checker parse errors as
+`verify_error`. Timeouts remain inconclusive. See `--help` for output columns
+and checker limits.
 
 ## Memory collection
 
@@ -328,24 +333,33 @@ For post-lowering five-run medians against the original unquoted, fully parenthe
   First configure and compile the standalone Posets test build:
   `meson setup subprojects/posets/build subprojects/posets`, then
   `CARGO_BUILD_JOBS=2 meson compile -C subprojects/posets/build -j 2`.
-- G1, frozen verdicts and coverage:
+- G1 checks the 40 sentinels in `tests/suites/benchmarks/regress-expected.tsv` with
   `benchmarking/regression-gate.sh --baseline-bin PREVIOUS-BIN build`.
-  `--baseline-bin` or `REGRESSION_BASELINE_BIN` is required, with no default.
-  Use the same configuration built from the previous revision. All 40
-  sentinels must pass and the script must print `GATE PASS`; verdict changes
-  and coverage losses fail. Its baseline CSV uses frozen verdicts and
-  `baseline_seconds` from `tests/suites/benchmarks/regress-expected.tsv`.
-  The binary serves near-cap remeasurement only.
-  When the build defaults include count and OxiDD parity, the gate checks
-  `amba_gr_pb_2_pe_` for REALIZABLE and `arbiter_with_cancel_pb_9_pe_` for a
-  REALIZABLE count win with the default arms in separate 8 GiB scopes.
+  Every G1 run requires the previous revision's binary via `--baseline-bin` or
+  `REGRESSION_BASELINE_BIN`. G1 uses it only for near-cap timeout reruns.
+  Build it with the candidate's configuration or restore a matching binary from
+  [baselines.tsv](baselines.tsv). A different configuration makes it unclear
+  whether the code change caused a coverage loss.
+  G1 rejects verdict flips and row-set mismatches. A lost solve fails unless
+  the candidate timed out, the frozen `baseline_seconds` exceeded 80% of the
+  cap, and the candidate recovers the frozen verdict when G1 reruns both
+  binaries at three times the cap. A passing run prints `GATE PASS`.
+  When the build defaults include count and OxiDD parity, the default arms
+  must return REALIZABLE on both `amba_gr_pb_2_pe_` and `arbiter_with_cancel_pb_9_pe_`.
+  The count arm must supply the second verdict. Each check gets its own 8 GiB
+  scope by default. Set `REGRESSION_OUTER_CGROUP=1` to run both checks in the
+  caller's cgroup.
 - G2, Posets proxy: `benchmarking/posets-microbench.sh` (advisory).
 - G2s, solver-profile proxy:
   `benchmarking/solver-profile-gate.sh --rule optimization BASELINE-BIN CANDIDATE-BIN`.
-  Select the rule before measuring: `optimization` applies the existing 5% improvement
-  proxy (or the existing single-target pass to G3); `membership-default` requires
-  no target beyond the same 6% regression ceiling and passes to G3 without a speedup
-  requirement. Both record the rule and thresholds in `g2s-rule.txt` and `decision.txt`.
+  Select the rule before measuring. By default, both rules reject a candidate
+  if any target's median CPU cycle count rises by more than 6%.
+  Under `optimization`, a geometric mean of at least 1.05 for the
+  baseline-to-candidate cycle ratios passes G2s with status `adoption-candidate`.
+  Below that threshold, a drop of more than 6% in any target's cycle count
+  also passes G2s. Under `membership-default`, meeting the regression ceiling
+  is enough. Candidates that pass either rule must still pass G3. Both rules
+  record their thresholds and names in `g2s-rule.txt` and `decision.txt`.
   The SYNTCOMP25 `mixed` target is `evasion0.ltl`.
 - G3, landing bar: `benchmarking/landing-campaign.sh` compares paired
   binaries, suite lists and a 17 s timeout using `landing-bar.py`; every suite
@@ -383,23 +397,21 @@ python3 benchmarking/tlsf-verdict-parity.py --prepare \
 
 For the 2026 selection, use its `all.list` and `--expect-count 1524`.
 
-Use [baselines.tsv](baselines.tsv) to restore the same configuration from the
-previous revision. Substituting a different configuration invalidates change
-attribution. G1 still rejects verdict flips, row-set mismatches and lost solves.
-
 ## Measurement regime
 
 Performance gates use a 17 s per-instance cap and run sequentially in a user
 systemd scope with `MemoryMax=8G` and `MemorySwapMax=0`. Campaign tools create
-process groups for individual solvers inside that scope. PAR-2 charges twice
-the cap for every timeout, UNKNOWN, resource limit, or error, reporting those
-categories separately. If a lost baseline answer took more than 80% of the
-cap, `landing-bar.py` remeasures both binaries at three times the cap before
-deciding. Native TLSF primary runs and their diagnostics both use
-`--tlsf-only` so an available `.ltl` sibling cannot change the frontend.
-Longer diagnostic answers affect the gate decision, never the primary 17 s
-coverage. Report censored higher-cap rows as derived, with their source
-and transformation recorded.
+process groups for individual solvers inside that scope. The primary runner's
+CSV distinguishes `TIMEOUT`, `UNKNOWN`, `RESOURCE_LIMIT` and `ERROR`. The
+landing summary reports separate `timeout`, `unknown` and `error` counts,
+with resource limits under `unknown`. PAR-2 charges twice the cap for each
+unsolved run. G3 uses the same timeout remeasurement rule as G1.
+
+For native TLSF runs, G3 passes `--tlsf-map` and `--tlsf-corpus` to the primary
+runner and `--tlsf-only` to `landing-bar.py` so remeasurement uses the same
+TLSF input even when a `.ltl` sibling exists. The longer runs affect the gate
+decision. Primary coverage uses the 17 s results. Report censored higher-cap
+rows as derived, with their source and transformation recorded.
 
 Read PAR-2-only changes against the measured same-configuration noise floor.
 Three baseline runs spanned 2778.691 to 2799.825 s on SYNTCOMP25 (21.134 s)
@@ -416,8 +428,9 @@ Optional Posets capture/replay: `python3 benchmarking/posets-capture.py --help`
 and `python3 benchmarking/posets-matrix.py --help`; the detailed method is in
 docs-20261122 at `benchmarking/posets-matrix.md`.
 
-Optional `tlsfinfo`/`tlsf2ltl` test helpers use `ACACIA_TLSF_TOOLS_BUILD`
-(default `build/subprojects/tlsf-tools`); they are ordinary Meson targets.
+Configure Acacia with `-Dtlsf-tools:tools=true` to build `tlsfinfo` and
+`tlsf2ltl` for the optional tests. The tests look in `build/subprojects/tlsf-tools`
+by default. Set `ACACIA_TLSF_TOOLS_BUILD` to use a different directory.
 Retired tools and tests are in campaign archives; restoring them preserves the
 campaign's original partial/stopped status.
 
