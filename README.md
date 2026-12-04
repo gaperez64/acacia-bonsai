@@ -2,14 +2,17 @@
 
 Acacia-Bonsai decides whether a controller can satisfy a Linear Temporal Logic
 (LTL) specification for every input sequence, and can build the controller.
-It accepts LTL formulas and TLSF files, using antichains over downsets. See the
-[TACAS 2023 paper](https://arxiv.org/abs/2204.06079) for the method.
+It accepts LTL formulas and TLSF files. Its portfolio includes a safety-game
+solver that represents downsets as antichains, as described in the
+[TACAS 2023 paper](https://arxiv.org/abs/2204.06079).
 
 ## Build
 
 You need GCC with C++23/C23 support, Spot 2.16.3 development headers, Meson 1.7+,
 Ninja, pkg-config, Zsh, Flex, Bison, Cargo with Rust 1.91+, and cbindgen 0.29.4.
-Python builds also need SWIG, Python development headers and Python 3.13+.
+Building the bindings with Meson also requires SWIG and development headers for
+the Python interpreter Meson selects. The `acacia-boomslang` package requires
+Python 3.13 or later.
 
 Initialize submodules recursively. From the repository root in Bash, build the
 CLI and Python module with the first `docker_default` configuration:

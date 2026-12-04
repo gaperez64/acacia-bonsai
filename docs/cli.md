@@ -44,7 +44,7 @@ outputs. TLSF can specify Moore timing, where it chooses first.
 |---|---:|---|
 | `REALIZABLE` | 0 | A controller can satisfy the specification. |
 | `UNREALIZABLE` | 1 | No controller can satisfy it. |
-| `UNKNOWN` | 2 | Workers did not decide within their limits. |
+| `UNKNOWN` | 2 | The run ended without a final verdict. With `-s`, a controller write failure can also produce this status. |
 | Error | 3 | Invalid input/options or execution failure; read stderr. |
 
 Status 1 is a valid answer and stops shells using `set -e`. Worker diagnostics
@@ -58,44 +58,53 @@ The [Docker wrapper](../Docker/README.md#write-a-controller) can write to stdout
 
 Portfolio workers stage controllers in a private directory named
 `.acacia-private-XXXXXX` in `FILE`'s parent, independent of its basename length.
-After cancelling and reaping competitors, the parent forks one publisher to copy
-the selected closed controller through the ordinary controller writer,
-following symlinks and truncating existing files in place. Existing inode, mode,
-ownership and hard links are preserved; new files use the caller's umask.
-The parent supervises publication under the invocation deadline and cancellation
-signals; REALIZABLE requires a successful publisher exit and a final acceptance
-check. An output-write failure, including a publisher killed by a signal, reports
-UNKNOWN with no winner. Normal exit, handled
-interruption and timeout remove the directory. Killing the parent with `SIGKILL`
-can leave this directory and partial private files behind; they can be removed
-after the invocation stops. The requested `FILE` is unchanged until publication.
-If the private directory cannot be created, workers retain master's first-proof
-selection and write directly to the requested destination, including overwriting
-an existing writable file. Failed parity writes still report UNKNOWN with complete
-worker records and no winner.
+Staging leaves the requested `FILE` untouched until publication begins.
+After cancelling and reaping competitors, the parent forks a publisher to copy
+the selected controller to its destination. The initial write follows symlinks
+and truncates an existing file in place, preserving its inode, ownership,
+ordinary permission bits and hard links. New files use the caller's umask.
+If ABC produces a smaller controller and the target is a singly linked regular
+file, it can replace the target atomically, copying its ordinary permission bits.
 
-Extraction turns and their memory admission are Linux-only, like optional parity
-reduction (#467): other platforms keep master's first-proof selection and recovery
-after extraction failure, without grace turns or fallback admission.
-The first selected extractor keeps running throughout, under its original resource
-policy. After its grace expires, at most one fallback runs concurrently with it.
-If admission fails, the original continues alone. The first complete, valid
-controller matching the latched verdict is published; the other workers are
-cancelled and reaped. At grace or fallback turn expiry, ready proofs matching the
-first verdict have priority. Only when none is admissible can an undecided worker
-capable of that verdict take a turn
-to finish its proof. Its export gate stays closed until it publishes a matching
-verdict; an opposite verdict is rejected. Workers capable only of the opposite
-verdict stay stopped. Each worker's first turn gets one quarter of the remaining
-invocation time from `ACACIA_OUTER_DEADLINE_MONOTONIC` (absolute monotonic seconds),
-or 2 s without a known deadline. Fallbacks rotate among themselves; later turns
-double separately for each worker, capped at the time remaining when each turn
-starts. The grace lets ordinary extraction finish before fallback starts: in the 433-input
-SYNTCOMP26 sweep, 375/401 successful master syntheses finished within 2 s
-(315 within 250 ms). These whole-run times upper-bound extraction; the Core probe's
-2.37 s extraction fits a quarter of its roughly 17 s remaining budget.
-Each priority class retains its own round-robin cursor across turns in the other class.
-This lets unfinished searches progress while the selected extractor stalls.
+The parent supervises publication under the invocation deadline and cancellation
+signals. REALIZABLE requires a successful publisher exit and a final acceptance
+check. If the write fails or a signal kills the publisher, the parent reports
+UNKNOWN with no winner. It removes the staging directory on normal exit,
+handled interruption or timeout. Killing it with `SIGKILL` can leave the
+directory and partial private files behind. You can remove them after the
+invocation stops.
+
+If private staging is unavailable, the parent selects the first worker to
+prove a verdict. A selected worker that proves realizability writes directly
+to the requested file, overwriting an existing writable file. If a parity
+worker's write fails, that worker returns UNKNOWN. The parent resumes the
+competitors, and another worker can still win. With phase recording enabled,
+the failed worker's records include `controller_export_failed`.
+
+Extraction turns and their memory checks require Linux, as does optional parity
+reduction (#467). On other platforms, the parent selects the first worker to
+prove a verdict and resumes the others if extraction fails.
+
+On Linux with concurrent extraction enabled, the first selected extractor
+keeps running under its original resource policy. After its grace period, at
+most one fallback can run alongside it. The parent accepts the first eligible
+worker it observes exiting with the latched verdict. For `REALIZABLE`, that
+worker must also have closed its controller file. The parent cancels and reaps
+the other workers before publishing the file.
+
+The grace period and each fallback's first turn use one quarter of the time
+remaining before `ACACIA_OUTER_DEADLINE_MONOTONIC` (absolute monotonic seconds),
+or 2 s without a known deadline. Fallbacks rotate, and each fallback's later
+turns double in length, up to the time remaining at the start of the turn.
+The grace period is based on [recorded SYNTCOMP26 extraction timings](../benchmarking/legacy-phase-records.md?plain=1#L62-L65).
+
+When the grace period or a fallback's turn ends, workers with a ready proof
+matching the first verdict have priority. If none qualifies, an undecided
+worker capable of that verdict can take a turn to finish its proof. It can
+export only after proving the matching verdict. The parent rejects an opposite
+verdict. Workers capable only of the opposite verdict stay stopped. Each
+priority class keeps its own round-robin cursor across turns in the other class.
+
 Admission reserves the sum of latent anonymous capacity `max(0, VmData - RssAnon)`,
 COW exposure (conservatively its
 admission RSS), and growth allowance `max(64 MiB, admission RSS)` below the scope's
@@ -113,12 +122,23 @@ The last eighth cushions growth
 between polls; crossing it would require the original to allocate more than
 `memory.max/8` in one poll, implausible for these extractors. The fallback's own
 growth stays capped by `RLIMIT_AS`.
-Without a readable finite scope limit (`memory.max=max` included), concurrent
-fallback requires the existing parity/helper RSS-share budget to cover its
-reservation and the original's sampled growth. Otherwise the original continues
-with master's first-proof behavior and extraction-failure recovery.
-On Linux, `parent_extraction:no_budget` identifies this selection without changing
-its execution.
+
+Without a readable finite scope limit (`memory.max=max` included), a concurrent
+fallback's own parity or obligation-helper RSS share must exceed its reservation
+plus the original extractor's sampled growth. An ordinary worker has no such
+share and can bypass admission once it is the sole survivor. If no fallback
+qualifies after the grace period, the original extractor continues alone.
+
+Phase records report `scope_headroom` if a required memory sample is missing
+or the available headroom or RSS share is too small. If the parent cannot set
+the fallback's address-space cap, it records `address_space_limit_failed`.
+
+On Linux with private staging, the parent disables concurrent extraction if it
+finds neither a readable finite scope limit nor a nonzero parity or helper RSS
+share. It selects the first worker to prove a verdict and resumes the others if
+extraction fails. With phase recording enabled, this selection produces
+`parent_extraction:no_budget`.
+
 The fallback's soft address-space limit is capped at its current mapping size
 plus **only the growth allowance**; RSS supervision additionally enforces
 admission RSS plus growth. The same admission checks and limits apply to undecided
@@ -213,7 +233,10 @@ explicit partition so the encoder still emits their default values.
 
 ## Choose solver workers
 
-The portfolio runs workers called arms. `--arms` replaces the whole portfolio:
+The portfolio runs workers called arms. `--arms` replaces the configured
+default list. With `-s`, the parser keeps only the first ordinary realizability
+arm if several are selected. It adds ordinary fallbacks as needed for the Spot
+obligation worker.
 
 ```bash
 "$build_dir/src/acacia-bonsai" -f 'G F req -> G F grant' -i req -o grant \
@@ -230,6 +253,8 @@ unrealizability via `formula`, `automaton` or `both`. Each enables only its own
 direction unless both are supplied. Both need values and cannot combine with
 `--arms`.
 
-`-K` sets the final counter bound, `-M` its starting value and `-I` its increment.
-Reaching the bound without proof can return UNKNOWN.
-The default counter schedule starts at 2, increments by 3 and ends at 99.
+For workers that use counter bounds, `-M` sets the starting bound (default 2),
+`-I` the increment (3) and `-K` the stopping threshold (99). Supplying `-K`
+alone tests a single bound. The ordinary schedule clamps its last step to
+`-K`. An equivariant schedule takes the full increment and can step past
+`-K`. Exhausting the schedule without a proof can return UNKNOWN.

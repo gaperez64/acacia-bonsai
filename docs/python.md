@@ -1,22 +1,31 @@
 # Python bindings
 
 Build with `-Dbuild_python=true` as shown in the [README](../README.md#build).
-The module is named `acacia_boomslang`; the distribution is named
-`acacia-boomslang`. From the repository root in Bash, expose the build's module:
+The `acacia-boomslang` distribution provides the `acacia_boomslang` module.
+Replace `/path/to/python` with the interpreter path Meson reported when
+configuring the bindings. You can find it in the build directory's
+`meson-logs/meson-log.txt`. From the repository root in Bash, add the module
+directory to `PYTHONPATH` and test the import.
 
 ```bash
 build_dir=${ACACIA_BUILD_DIR:-build}
-python3 tests/check-python-preset.py "$build_dir"
+binding_python='/path/to/python'
 export PYTHONPATH="$(realpath "$build_dir")/src/python${PYTHONPATH:+:$PYTHONPATH}"
-python3 -c 'import acacia_boomslang'
+"$binding_python" -c 'import acacia_boomslang'
 ```
 
-Use the same Python interpreter that Meson found during setup. If Spot's shared
-libraries are outside the loader's search path, add their directory to
-`LD_LIBRARY_PATH` on Linux or `DYLD_LIBRARY_PATH` on macOS. Spot's Python
-package is optional for the example below. Notebooks that import `spot` also
-need its Python bindings for that interpreter; add their site-packages directory
-to `PYTHONPATH` if needed.
+If Spot's shared libraries are outside the loader's search path, add their
+directory to `LD_LIBRARY_PATH` on Linux or `DYLD_LIBRARY_PATH` on macOS.
+Spot's Python package is optional for the example below. Notebooks that import
+`spot` need its Python bindings for the same interpreter. Add their
+site-packages directory to `PYTHONPATH` if needed.
+
+If the build should match the shipping preset, check its Meson options against
+the first `docker_default` entry.
+
+```bash
+"$binding_python" tests/check-python-preset.py "$build_dir"
+```
 
 ## Solve a bounded safety game
 
@@ -25,7 +34,7 @@ LTL specification to `create_twa` to build its universal co-Büchi automaton. Th
 CLI negates it for you.
 
 ```bash
-python3 - <<'PY'
+"$binding_python" - <<'PY'
 import acacia_boomslang as ab
 
 game = ab.create_twa('!(G F req -> G F grant)', ['req'], ['grant'])
@@ -51,10 +60,10 @@ procedures.
 These scripts use the same module path:
 
 ```bash
-python3 python_examples/example_real.py
-python3 python_examples/example_unreal.py
-python3 python_examples/example_ucb_builder.py
-python3 python_examples/example_simulate.py auto
+"$binding_python" python_examples/example_real.py
+"$binding_python" python_examples/example_unreal.py
+"$binding_python" python_examples/example_ucb_builder.py
+"$binding_python" python_examples/example_simulate.py auto
 ```
 
 `example_real.py` prints a winning region. `example_unreal.py` demonstrates a
@@ -74,16 +83,18 @@ image](../Docker/README.md#use-python-notebooks) includes them.
 
 ## Game semantics
 
-Inputs belong to the environment and outputs to the controller. The bindings use
-Mealy semantics, like the CLI: each round the environment picks the inputs, then
-the controller picks the outputs, without seeing future inputs. So `G(a <-> z)`
-is realizable with input `z` and output `a`, while `G(a & z)` is not. Pass
-disjoint input and output lists that cover every proposition in the formula.
+The Python bindings and the CLI's raw LTL mode use Mealy semantics. In each
+round the environment chooses the inputs, then the controller chooses its
+outputs knowing only past and current inputs. With input `z` and output `a`,
+the controller can satisfy `G(a <-> z)` by copying the input. It cannot
+guarantee `G(a & z)`. Pass disjoint input and output lists that cover every
+proposition in the formula.
 
-Before [#393](https://github.com/gaperez64/acacia-bonsai/issues/393) was fixed,
-the bindings could treat an input as a controller choice and report such a
-formula realizable. If you used the Python API before that fix, rerun any result
-you rely on, including grid-world shields.
+Version 2.9.0 fixed a bug that let the bindings treat an input as a controller
+choice and incorrectly report a formula as realizable
+([#393](https://github.com/gaperez64/acacia-bonsai/issues/393)). If you rely
+on an analysis from an earlier version, including one used to build a
+grid-world shield, rerun it with 2.9.0 or later.
 
 ## Packaged builds
 

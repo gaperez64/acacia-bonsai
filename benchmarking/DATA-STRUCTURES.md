@@ -14,11 +14,17 @@ then direct solving. `both:gr1-real-lift:oxidd` tries system lifting only;
 explicit synthesis; default native members are omitted for LTL and synthesis.
 Signals and exhaustion supply no verdict.
 
-The source-bound target context owns a separate hashed game copy. Candidate
-generation gets a const view; verification rechecks the binding. Candidates alone
-prove nothing. Shared seeds/reductions and one final check avoid duplicate checks;
-direct solving remains the fallback. R defaults on; `--r-prepass off` disables it
-inside combined arms, preserving direct budgets and the separate parameter arm.
+The source-bound target context owns a separate hashed copy of the game.
+The combined GR(1) arms share seeds and reductions. Candidate generation reads
+a const view of the game and skips the full-target check. Before verification,
+tlsf-tools rechecks the prepared game's binding. If a fold check hits the
+allocation or node cap, tlsf-tools can retry it once with a different variable order.
+Acacia uses the recorded hashes to check the returned proof's binding.
+
+Direct solving is the fallback. By default the combined arms search for system
+strategy candidates (R). Use `--r-prepass off` to skip that search. Direct
+solving keeps its budget, and the separate `real:param-lift:oxidd` arm can
+still run.
 
 Direct solving/checking use 64 MiB artifact caps and OxiDD node/cache caps
 2^22/2^20. Native construction limits are 4,096 formula nodes, 2,048 APs, 1,024
@@ -33,11 +39,11 @@ Disabling R and U skips seed discovery, reduction, seed solving/checking and
 candidate fitting, then uses the same prepared target and direct budgets. API
 callers can disable R while keeping U.
 
-Before starting threads, Acacia and tlsf-tools CLIs set an absent
-`OXIDD_STACK_SIZE` under finite `RLIMIT_AS` to
-`min(1 GiB, max(8 MiB, RLIMIT_AS / 16))`. Explicit settings win. Library manager
-construction and Python imports leave the environment alone; Python hosts can set
-it before starting threads.
+OxiDD reads `OXIDD_STACK_SIZE` when it creates a worker pool. Library
+initialization and Python imports leave the process environment unchanged.
+Under a finite `RLIMIT_AS`, the default stack size per worker is the smaller
+of 1 GiB and `RLIMIT_AS / (16 × worker count)`. Python hosts can set the
+variable before starting threads to override the default.
 
 ## Obligation arm
 
@@ -49,11 +55,14 @@ eligibility.
 
 A legacy child publishes eligibility, or an existing native child does so for a
 native-only portfolio. Helper-only calls use one supervised preparation child and
-return UNKNOWN if ineligible. Launch ordinary arms first; exclude the optional
-helper from their construction/RSS/thread shares. Ineligible defaults launch no
-helper. The helper rechecks eligibility, inherits the cgroup and is killed/reaped
-on race loss, deadline, interruption or parent failure (parent-death SIGKILL on
-Linux).
+return UNKNOWN if ineligible. The supervisor launches ordinary workers first
+and excludes the optional helper from their construction and thread budgets.
+When it allocates the helper's shared control, it counts a helper slot in the
+soft RSS share for parity and count workers, even if the helper never runs.
+The default portfolio launches the helper only for eligible inputs. The helper
+rechecks eligibility and inherits the cgroup. The supervisor kills and reaps it
+if another worker wins, the deadline expires or the run is interrupted. On
+Linux, the helper receives SIGKILL if its parent dies.
 
 Decision mode calls Spot once with `realizability=true`, `debug=-1`, retains no
 strategy and performs no recheck. Completed REAL/UNREAL returns require matching
@@ -101,18 +110,25 @@ nanoseconds.
 
 ## Weakening and contradiction checks
 
-`--weakening basic|off` defaults to basic. Basic requires more than 64 immediate
-children of an immediate G conjunction in a top-level AND. It tries at most eight
-singleton obligations in existing order within the invocation deadline. Each
-candidate follows logically from the simplified original; only a proved candidate
-UNREAL transfers to original UNREAL. Otherwise solve the full objective. Synthesis
-skips weakening. Extended weakening and its allowance flags were retired in #403.
+`--weakening basic|off` defaults to basic. An unrealizability worker can use
+basic weakening on a top-level conjunction if one of its direct G conjuncts has
+a body with more than 64 conjuncts. After splitting the G conjunctions, the
+worker needs at least one syntactic safety conjunct and one non-safety
+obligation. It tries up to eight obligations in Spot order within the invocation
+deadline, combining each with all the safety conjuncts. Each candidate follows
+from the simplified objective, so proving any candidate unrealizable proves the
+objective unrealizable. Otherwise the worker solves the full objective.
+Synthesis skips weakening. Extended weakening and its allowance flags were
+retired in #403.
 
 `check-weakening-games.py` compares basic/off and implicit defaults with Spot's
 exact parity oracle on generated LTL/TLSF, strict semantics and renamings.
 `unreal_safety_core_witnesses_test.cc` checks threshold, order and implication.
 
-The forced-output checker declines top-level implications. It collects consequences
+With `-Dacacia_forced_output_contradiction=true`, the forced-output checker
+runs in eligible workers without a controller destination, including
+`unreal:automaton` workers under `-s`. The Meson option defaults to
+false. The checker declines top-level implications. It collects consequences
 only through conjunctions and direct G bodies, splitting immediate `G(A & B)`.
 Global output-only Boolean invariants form `chi_all`; `chi_all=false` proves
 unsatisfiability. Responses need output-only Boolean `beta` after finite X or F,
@@ -145,13 +161,21 @@ zero. Preserve unused declared signals; used-signal order can follow Spot's
 strategy. The independent [AIGER oracle](../tests/moore_aiger_oracle.py) checks
 emitted bytes and Moore independence.
 
-With `-s`, the first conclusive full-objective verdict enters the parent
-rendezvous. Suspend competitors before the selected worker constructs/exports.
-Ordinary workers retain solved arenas for all decomposed games. Only the selected
-REAL worker may open/write/close the destination; accept REAL only after close
-succeeds. Export failure resumes fallbacks. UNREAL never opens the destination;
-helper-only synthesis retains ordinary fallbacks. Supervision and the invocation
-deadline also cover blocked exporters.
+With `-s`, the supervisor selects the first worker to prove a verdict for the
+full objective and suspends the competitors. Ordinary workers retain the solved
+arenas for all decomposed games. With private staging on Linux, a fallback
+that meets the memory limits can extract a controller alongside the first
+worker after its grace period. The fallback must prove the same verdict.
+When concurrent fallback is disabled, the supervisor resumes the competitors
+if the selected worker's extraction fails.
+
+With staging, the parent reaps the competitors and then supervises the publisher
+as it writes the selected controller to the requested destination. A publication
+failure ends the invocation with UNKNOWN. If staging is unavailable, the
+selected worker writes directly to the destination. REAL requires a successful
+write and close. A worker that proves UNREAL never opens the destination.
+Helper-only synthesis keeps ordinary workers as fallbacks. The invocation
+deadline also applies to blocked exporters.
 
 Streams follow symlinks and support FIFOs. Failure or interruption can leave
 partial destination bytes without an accepted REAL result. Synthesis wall time

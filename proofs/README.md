@@ -1,9 +1,10 @@
 # Symmetry reduction proofs
 
-Lean 4.35.0, core only. The proofs cover the guarded detector, both game frames,
-builders, representative sweeps, action tables, picker completion and adaptive K.
-Historical line references use master `bbf12523`; current source anchors are
-relative to `src/`.
+The proofs use only the Lean 4.35.0 core library. They cover guarded symmetry
+detection in the original game and in the game with inputs and outputs
+swapped, along with orbit builders, representative sweeps, action tables,
+input-picker completion and adaptive changes to the bound K. Historical line
+references use master `bbf12523`. Current source anchors are relative to `src/`.
 
 ## C++ and Lean correspondence
 
@@ -52,7 +53,8 @@ certifies actual K. K and lifted ranks must remain representable.
 Backward and picker completion require K ≥ 1 and safe maxima. Stored Boolean
 forward steps require `BooleanClosed`, supplied by the ported preprocessing.
 Adaptive raises require a positive actual delta, uniform counting lift and Boolean
-reset. The schedule mutant wins at 3 and loses at configured maximum 2.
+reset. In `schedule_verdict_mutant`, the game is winning at the equivariant
+schedule's bound of 3 and losing at the ordinary schedule's maximum of 2.
 Compiled execution, interruption, translation, detector-search completeness and
 Boolean optimization as an LTL transformation are outside scope.
 
@@ -149,12 +151,15 @@ from membership of the selected unconditional G clause and translation correctne
 monitor's implication to edge safety. `pruned_certificate` transfers either
 winner's certificate, and `engine_pruned_verdict` instantiates the constructed
 completion and feeds its certificate into `engine_spec_verdict`.
-The implication from the translated monitor to the selected safe edges remains
-an explicit correspondence obligation, not a winner-preservation assumption or
-a consequence of anchor checking. Selecting a positive unconditional G clause,
-output ownership, BDD identity, accepted-weight reconstruction and exact
-enumeration remain within the compiled-code boundary above. Local templates
-exclude generated events; since antecedents use only actual global APs.
+
+The C++ correspondence requires a separate argument that the translated
+monitor implies safety on the selected edges. The theorem derives winner
+preservation from that premise. The anchor checker verifies that the quoted
+source lines still match and that each C++ file named in the proofs has an
+anchor. Selecting a positive unconditional G clause, output ownership, BDD
+identity, accepted-weight reconstruction and exact enumeration remain within
+the compiled-code boundary above. Local templates exclude generated events.
+The antecedents of since formulas use only actual global APs.
 Split prechecks bound materialized compositions before allocation. Distinct
 successors are charged on insertion and copied into a fresh adjacency vector;
 duplicate candidates never accumulate in its storage or retained capacity.
@@ -245,14 +250,18 @@ The standalone and portfolio decisions check the quotient strategy and its
 initial winner. Given the legal arena correspondence and the retained
 unconditional safety monitor, `encoded_certificate` first transfers the
 certificate from the safety-completed key arena to the unpruned key arena.
-It then lifts to the raw arena and excludes the opposite winner. The
-portfolio also model-checks the lifted strategy. For system conjuncts that
-observe at most one moving client, it uses a vocabulary whose substitution
-into the converted objective was checked by the certificate. Each replay
-fixes the observed client and includes every projected move to the selected
-key. The guarded encoded retry certifies a complete exclusion of one bus's moving
-selectors on the left of until as a current raw-bus table, so it needs no pinned client.
-Other objectives use concrete replay and the original converted formula.
+It then lifts to the raw arena and excludes the opposite winner. Both the
+standalone command and the portfolio arm model-check the lifted strategy before
+accepting an encoded verdict.
+
+The checker uses projected replay for a system win if every conjunct observes
+at most one moving client. Otherwise it replays concrete moves against the
+original converted formula. For projected replay, the certificate checks the
+substitution of the replay vocabulary into the converted objective. Each replay
+fixes the observed client, if any, and includes every projected move to the
+selected key. The guarded encoded retry certifies a complete exclusion of one
+bus's moving selectors on the left of until as a current raw-bus table, so it
+needs no pinned client.
 Small-instance tests exhaustively replay the retained raw edges for both
 winner polarities.
 
