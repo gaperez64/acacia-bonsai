@@ -1,3 +1,4 @@
+#include "solver/ap_partition.hh"
 #include "solver/translator_options.hh"
 #include "tlsf_frontend.hh"
 
@@ -24,13 +25,15 @@ namespace {
                                                const std::vector<std::string>& inputs,
                                                const std::vector<std::string>& outputs, bool real,
                                                bool shifted) {
-    auto [forms, partitions] = spot::split_independent_formulas (formula, outputs);
+    const auto part = acacia::literal_ap_partition (formula, outputs, spot::ap_class::Output);
+    auto [forms, partitions] = spot::split_independent_formulas (formula, part);
     // Match the runner: a sole decomposition result never replaces its objective.
     if (forms.size () <= 1)
       forms = {formula};
     for (auto& form : forms) {
       if (real && forms.size () > 1) {
-        spot::realizability_simplifier simplifier (form, inputs);
+        const auto input_part = acacia::literal_ap_partition (form, inputs, spot::ap_class::Input);
+        spot::realizability_simplifier simplifier (form, input_part);
         form = simplifier.simplified_formula ();
       }
       if (real)
@@ -107,7 +110,9 @@ int main (int argc, char** argv) {
           acacia::tlsf_frontend::load (std::string (argv[2]) + '/' + row.substr (tab + 1));
       emit (std::cout, ordinal, "raw-positive", {spec.formula});
       emit (std::cout, ordinal, "raw-negative", {spot::formula::Not (spec.formula)});
-      spot::realizability_simplifier simplifier (spec.formula, spec.inputs);
+      const auto part =
+          acacia::literal_ap_partition (spec.formula, spec.inputs, spot::ap_class::Input);
+      spot::realizability_simplifier simplifier (spec.formula, part);
       const auto simplified = simplifier.simplified_formula ();
       emit (std::cout, ordinal, "simplified-positive", {simplified});
       emit (std::cout, ordinal, "simplified-negative", {spot::formula::Not (simplified)});

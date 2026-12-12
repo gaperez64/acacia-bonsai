@@ -1,7 +1,6 @@
 FROM gcc:14.2-bookworm
 
 ARG DEBIAN_FRONTEND=noninteractive
-ARG SPOT_VERSION=2.16.3
 
 # Build tools (extends syntcomp_tgcc docker_full package list)
 RUN apt-get update && \
@@ -26,10 +25,10 @@ RUN git clone https://github.com/berkeley-abc/abc.git /opt/abc \
 ENV ACACIA_DEPENDENCY_ARGS="-Dabc=enabled -Dabc_path=/opt/abc"
 
 # Spot sources — NOT compiled; user compiles with -march=native
-WORKDIR /opt/spot
-RUN wget -q https://www.lrde.epita.fr/dload/spot/spot-${SPOT_VERSION}.tar.gz \
-    && tar -xzf spot-${SPOT_VERSION}.tar.gz \
-    && rm spot-${SPOT_VERSION}.tar.gz
+COPY scripts/fetch-spot.sh /tmp/fetch-spot.sh
+RUN spot_commit=$(bash /tmp/fetch-spot.sh --commit) \
+    && bash /tmp/fetch-spot.sh "/opt/spot-$spot_commit" \
+    && install -Dm644 "/opt/spot-$spot_commit/cadical/LICENSE" /usr/share/doc/acacia-bonsai/LICENSE-CaDiCaL
 
 # acacia-bonsai sources (with submodules, via checkout in the workflow)
 WORKDIR /opt/acacia-bonsai

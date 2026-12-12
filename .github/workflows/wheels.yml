@@ -14,7 +14,6 @@ permissions:
   contents: read
 
 env:
-  SPOT_VERSION: 2.16.3
   CARGO_BUILD_JOBS: 2
 
 jobs:
@@ -95,6 +94,24 @@ jobs:
             delocate-wheel --require-archs {delocate_archs} -w {dest_dir} {wheel}
           CIBW_TEST_COMMAND: python -c "import acacia_boomslang; print(acacia_boomslang.__file__)"
 
+      - name: Check CaDiCaL notice in repaired wheels
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          notice = Path('LICENSE-CaDiCaL').read_bytes()
+          wheels = sorted(Path('wheelhouse').glob('*.whl'))
+          if not wheels:
+              raise SystemExit('No repaired wheels found')
+          for wheel in wheels:
+              with ZipFile(wheel) as archive:
+                  names = [name for name in archive.namelist()
+                           if name.endswith('.dist-info/licenses/LICENSE-CaDiCaL')]
+                  if len(names) != 1 or archive.read(names[0]) != notice:
+                      raise SystemExit(f'{wheel} is missing the matching CaDiCaL notice')
+          PY
+
       - name: Upload wheels
         uses: actions/upload-artifact@v7
         with:
@@ -106,7 +123,10 @@ jobs:
   build_sdist:
     if: github.event_name != 'release' || !startsWith(github.event.release.tag_name, 'evidence-')
     name: Source distribution
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    env:
+      CC: gcc-14
+      CXX: g++-14
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -120,40 +140,9 @@ jobs:
           python-version: "3.13"
 
       # meson-python invokes `meson setup` as part of `meson dist`, which
-      # evaluates dependency('libspot') — so even though no compile happens,
-      # Spot must be resolvable via pkg-config. Mirrors main.yml's install
-      # (without Python bindings).
-      - name: Install Spot build deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-              autoconf automake libtool bison flex pkg-config wget
-
-      - name: Restore Spot cache
-        id: spot-cache
-        uses: actions/cache@v6
-        with:
-          path: |
-            /usr/local/lib/libspot*
-            /usr/local/lib/libbddx*
-            /usr/local/include/spot
-            /usr/local/include/bddx*
-            /usr/local/lib/pkgconfig/libspot.pc
-            /usr/local/lib/pkgconfig/libbddx.pc
-          key: spot-${{ env.SPOT_VERSION }}-nopy-sdist-${{ runner.os }}
-
-      - name: Install Spot
-        if: steps.spot-cache.outputs.cache-hit != 'true'
-        run: |
-          wget -q "http://www.lrde.epita.fr/dload/spot/spot-${SPOT_VERSION}.tar.gz"
-          tar -xzf "spot-${SPOT_VERSION}.tar.gz"
-          cd "spot-${SPOT_VERSION}"
-          ./configure --enable-max-accsets=64 --disable-python --disable-static --disable-doxygen
-          make -j"$(nproc)"
-          sudo make install
-          sudo ldconfig
-
+      # evaluates dependency('libspot'), so Spot must be resolvable via pkg-config.
       - uses: ./.github/actions/setup-packages
+      - uses: ./.github/actions/setup-spot
 
       - name: Install build
         run: python -m pip install --upgrade build

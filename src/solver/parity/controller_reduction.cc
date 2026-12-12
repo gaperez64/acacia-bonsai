@@ -177,7 +177,9 @@ namespace acacia::parity_route {
             if (!spot::solve_parity_game (alternative, true))
               return subprocess::error_exit;
             spot::synthesis_info synthesis;
-            synthesis.moore = input.moore && input.frame == timing_frame::original;
+            synthesis.semantics = input.moore && input.frame == timing_frame::original
+                                      ? spot::synthesis_semantics::Moore
+                                      : spot::synthesis_semantics::Mealy;
             synthesis.minimize_lvl = 0;
             candidate = spot::solved_game_to_separated_mealy (alternative, synthesis);
           }

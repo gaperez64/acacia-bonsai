@@ -1258,6 +1258,13 @@ parity_arm_test = executable ('parity-arm-test',
   link_with : [parity_route_lib, parity_lib], include_directories : inc,
   dependencies : [spot_dep, bddx_dep])
 test ('parity-arm', parity_arm_test, suite : ['unit', 'parity'], timeout : 120)
+test ('spot-672', py,
+      args : [files ('check-spot-672.py'), ab_exe, files ('fixtures/spot-672.tlsf'),
+              default_arms_opt],
+      suite : ['unit', 'cli', 'parity'], timeout : 60, depends : [ab_exe])
+test ('spot-literal-aps', py,
+      args : [files ('check-spot-literal-aps.py'), ab_exe],
+      suite : ['unit', 'cli'], timeout : 60, depends : [ab_exe])
 test ('parity-mealy-reduction', py,
       args : [files ('check-parity-mealy-reduction.py'), ab_exe, controller_check, parity_arm_test],
       suite : ['unit', 'cli', 'parity', 'synthesis'], timeout : 120,

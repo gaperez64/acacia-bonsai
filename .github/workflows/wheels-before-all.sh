@@ -12,11 +12,11 @@
 
 set -euo pipefail
 
-: "${SPOT_VERSION:=2.16.3}"
+repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 
 echo "== Installing build dependencies =="
 yum install -y --setopt=install_weak_deps=False \
-    autoconf automake libtool bison flex \
+    autoconf automake libtool libtool-ltdl-devel bison flex \
     git swig wget curl xz \
     gcc-toolset-14 gcc-toolset-14-gcc gcc-toolset-14-gcc-c++
 
@@ -46,20 +46,20 @@ make -j"$(nproc)"
 make install
 export PATH="/usr/local/bin:$PATH"
 
-echo "== Building Spot ${SPOT_VERSION} =="
-cd "$workdir"
-wget -q "http://www.lrde.epita.fr/dload/spot/spot-${SPOT_VERSION}.tar.gz"
-tar -xzf "spot-${SPOT_VERSION}.tar.gz"
-cd "spot-${SPOT_VERSION}"
+echo "== Building Spot =="
+bash "$repo/scripts/fetch-spot.sh" "$workdir/spot"
+cd "$workdir/spot"
+cmp cadical/LICENSE "$repo/LICENSE-CaDiCaL"
 
 ./configure \
     --prefix=/opt/spot_install \
+    --disable-devel \
     --enable-max-accsets=64 \
     --disable-python \
     --disable-static \
     --disable-doxygen
-make -j"$(nproc)"
-make install
+make -j"$(nproc)" DOC_SUBDIR=
+make DOC_SUBDIR= install
 
 echo "/opt/spot_install/lib" > /etc/ld.so.conf.d/spot.conf
 /sbin/ldconfig

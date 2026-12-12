@@ -4,6 +4,8 @@
 
 - Build Spot formulas directly from the lowered TLSF syntax tree (#497).
 - Update the tlsf-tools pin to `942e058` (#498).
+- Update Spot to `7b83019e` on `next` to fix a wrong REALIZABLE verdict
+  from parity synthesis (#500, [Spot #672](https://gitlab.lre.epita.fr/spot/spot/-/issues/672)).
 
 ## 2.11.0 (2026-12-01)
 

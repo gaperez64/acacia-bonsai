@@ -1,15 +1,9 @@
 name: Set up Spot
 description: >
-  Install the pinned Spot release into a cacheable prefix and register it for
-  pkg-config, the linker and PATH. Owns the Spot version and the configure
-  flags, which were previously copied across five workflows and two
-  Dockerfiles and had already drifted apart.
+  Install the pinned Spot commit into a cacheable prefix and register it for
+  pkg-config, the linker and PATH.
 
 inputs:
-  version:
-    description: Spot release to install.
-    required: false
-    default: '2.16.3'
   prefix:
     description: Install prefix. Kept off /usr/local so it is writable during a cache restore.
     required: false
@@ -40,30 +34,18 @@ outputs:
 runs:
   using: composite
   steps:
-    - name: Install a newer libltdl
-      shell: bash
-      run: |
-        set -euo pipefail
-        deb=libltdl7_2.5.4-4build1_amd64.deb
-        for url in \
-          http://archive.ubuntu.com/ubuntu/pool/main/libt/libtool/${deb} \
-          http://launchpadlibrarian.net/815947228/${deb}
-        do
-          if wget --tries=5 --waitretry=10 --retry-connrefused \
-                  --retry-on-http-error=503,504 -O "${deb}" "${url}"; then
-            sudo dpkg -i "${deb}" || sudo apt -f install -y
-            sudo apt -f install -y
-            exit 0
-          fi
-        done
-        echo "failed to download ${deb}" >&2
-        exit 1
-
     - name: Prepare the Spot install prefix
       shell: bash
       run: |
         sudo mkdir -p "${{ inputs.prefix }}"
         sudo chown -R "$USER:$USER" "${{ inputs.prefix }}"
+
+    - name: Read the Spot commit
+      id: spot-source
+      shell: bash
+      run: |
+        commit=$(bash scripts/fetch-spot.sh --commit)
+        echo "commit=$commit" >> "$GITHUB_OUTPUT"
 
     - name: Restore the Spot cache
       id: spot-cache
@@ -73,7 +55,7 @@ runs:
         # The python and non-python builds must not share a key: one has
         # bindings the other lacks, and a shared key would silently skip the
         # rebuild when switching between them.
-        key: spot-${{ inputs.version }}-${{ runner.os }}-${{ runner.arch }}-${{ inputs.cxx }}-maxacc64-py${{ inputs.python }}-v3
+        key: spot-${{ steps.spot-source.outputs.commit }}-${{ runner.os }}-${{ runner.arch }}-${{ inputs.cxx }}-maxacc64-py${{ inputs.python }}-v4
 
     - name: Build and install Spot
       id: install-spot
@@ -84,28 +66,23 @@ runs:
         CXX: ${{ inputs.cxx }}
       run: |
         set -euo pipefail
-        tarball="spot-${{ inputs.version }}.tar.gz"
-        for host in https://www.lrde.epita.fr http://www.lre.epita.fr; do
-          if wget -q --tries=3 --retry-connrefused -O "${tarball}" \
-                  "${host}/dload/spot/${tarball}"; then
-            break
-          fi
-        done
-        test -s "${tarball}"
-        tar -xzf "${tarball}"
-        cd "spot-${{ inputs.version }}"
+        workdir=$(mktemp -d)
+        bash scripts/fetch-spot.sh "$workdir/spot"
+        cd "$workdir/spot"
         python_flag=--disable-python
         if [ "${{ inputs.python }}" = "true" ]; then
           python_flag=--enable-python
         fi
         ./configure \
           --prefix="${{ inputs.prefix }}" \
+          --disable-devel \
           --enable-max-accsets=64 \
           "${python_flag}" \
+          --with-included-ltdl \
           --disable-static \
           --disable-doxygen
-        make -j"$(nproc)"
-        make install
+        make -j"$(nproc)" DOC_SUBDIR=
+        make DOC_SUBDIR= install
 
     - name: Save the Spot cache
       # Saved only after a successful build, so a broken install is never cached.

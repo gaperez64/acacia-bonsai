@@ -1,5 +1,5 @@
 [build-system]
-requires = ["meson-python>=0.16.0", "meson>=1.7.0", "ninja"]
+requires = ["meson-python>=0.18.0", "meson>=1.7.0", "ninja"]
 # Resolve docker_default[0] into meson-python setup-args at build time.
 build-backend = "acacia_mesonpy"
 backend-path = ["scripts"]
@@ -9,7 +9,8 @@ name = "acacia-boomslang"
 dynamic = ["version"]
 description = "Python bindings for Acacia-Bonsai, an antichain-based LTL synthesis and safety-game solver"
 readme = "README.md"
-license = { file = "LICENSE" }
+license = "GPL-3.0-only"
+license-files = ["LICENSE", "LICENSE-CaDiCaL"]
 authors = [
     { name = "Guillermo A. Perez" },
     { name = "Michael Cadilhac" },
@@ -18,7 +19,6 @@ requires-python = ">=3.13"
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Science/Research",
-    "License :: OSI Approved :: GNU General Public License v3 (GPLv3)",
     "Operating System :: POSIX :: Linux",
     "Operating System :: MacOS :: MacOS X",
     "Programming Language :: C++",

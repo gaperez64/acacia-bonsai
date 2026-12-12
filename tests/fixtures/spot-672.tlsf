@@ -1,0 +1,2 @@
+INFO { TITLE: "t" DESCRIPTION: "t" SEMANTICS: Mealy TARGET: Mealy }
+MAIN { INPUTS { i; } OUTPUTS { o; } ASSUMPTIONS { G ((o R i) <-> (i || X i || X X i)); } GUARANTEES { G (i || X i || X X i); } }
