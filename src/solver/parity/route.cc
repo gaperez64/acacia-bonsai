@@ -182,7 +182,8 @@ namespace acacia::parity_route {
       config.on_classified (output.tier, output.tier_reason);
     const bool native_moore = input.moore and input.frame == timing_frame::original;
     spot::synthesis_info synthesis;
-    synthesis.moore = native_moore;
+    synthesis.semantics =
+        native_moore ? spot::synthesis_semantics::Moore : spot::synthesis_semantics::Mealy;
     synthesis.minimize_lvl = 0;
     synthesis.sp = spot::synthesis_info::splittype::AUTO;
     spot::twa_graph_ptr arena;

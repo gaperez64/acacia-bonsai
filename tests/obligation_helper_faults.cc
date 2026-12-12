@@ -64,9 +64,8 @@ namespace {
   }
 }
 namespace spot {
-  mtdswa_ptr obligation_synthesis (formula f, const bdd_dict_ptr& dict,
-                                   const std::vector<std::string>& outvars, bool realizability,
-                                   bool simplify_terms, int debug) {
+  mtdswa_ptr obligation_synthesis (formula f, const bdd_dict_ptr& dict, const ap_partition& part,
+                                   bool realizability, bool simplify_terms, int debug) {
     obligation_entered = true;
     delay ("ACACIA_TEST_OBLIGATION_HELPER_DELAY_MS");
     stage_ready ("decision");
@@ -113,15 +112,16 @@ namespace spot {
       while (true)
         pause ();
     }
-    using function = decltype (&obligation_synthesis);
-    auto original = reinterpret_cast<function> (dlsym (
-        RTLD_NEXT,
-        "_ZN4spot20obligation_synthesisENS_7formulaERKSt10shared_ptrINS_8bdd_"
-        "dictEERKSt6vectorINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESaISC_EEbbi"));
+    using function =
+        mtdswa_ptr (*) (formula, const bdd_dict_ptr&, const ap_partition&, bool, bool, int);
+    auto original = reinterpret_cast<function> (
+        dlsym (RTLD_NEXT,
+               "_ZN4spot20obligation_synthesisENS_7formulaERKSt10shared_ptrINS_8bdd_dictEERKNS_"
+               "12ap_partitionEbbi"));
     if (!original)
       throw std::runtime_error ("test interposition lookup failed");
-    return original (fault == "wrong-strategy" ? formula::Not (f) : f, dict, outvars,
-                     realizability, simplify_terms, debug);
+    return original (fault == "wrong-strategy" ? formula::Not (f) : f, dict, part, realizability,
+                     simplify_terms, debug);
   }
 
   std::ostream& print_aiger (std::ostream& os, const_aig_ptr circuit) {
@@ -184,17 +184,17 @@ namespace spot {
     return original (this, keepsplit);
   }
 
-  mealy_like try_create_direct_strategy (formula f, const std::vector<std::string>& outputs,
-                                         synthesis_info& info, bool want_strategy) {
+  mealy_like try_create_direct_strategy (formula f, const ap_partition& part, synthesis_info& info,
+                                         bool want_strategy) {
     wait_legacy ();
-    using function = decltype (&try_create_direct_strategy);
-    auto original = reinterpret_cast<function> (
-        dlsym (RTLD_NEXT,
-               "_ZN4spot26try_create_direct_strategyENS_7formulaERKSt6vectorINSt7__cxx1112basic_"
-               "stringIcSt11char_traitsIcESaIcEEESaIS7_EERNS_14synthesis_infoEb"));
+    using function = mealy_like (*) (formula, const ap_partition&, synthesis_info&, bool);
+    auto original =
+        reinterpret_cast<function> (dlsym (RTLD_NEXT,
+                                           "_ZN4spot26try_create_direct_strategyENS_7formulaERKNS_"
+                                           "12ap_partitionERNS_14synthesis_infoEb"));
     if (!original)
       throw std::runtime_error ("test direct strategy lookup failed");
-    return original (f, outputs, info, want_strategy);
+    return original (f, part, info, want_strategy);
   }
   // Gate ordinary translation before the verdict rendezvous, after eligibility.
   twa_graph_ptr translator::run (formula f) {
@@ -222,11 +222,10 @@ namespace spot {
 
 // Delay/fail original-objective normalization before obligation_synthesis is entered.
 extern "C" void
-preparation_fault (void*, spot::formula, const std::vector<std::string>&, unsigned, std::ostream*) __asm__ (
-    "_ZN4spot24realizability_simplifierC1ENS_7formulaERKSt6vectorINSt7__cxx1112basic_"
-    "stringIcSt11char_traitsIcESaIcEEESaIS8_EEjPSo");
+preparation_fault (void*, spot::formula, const spot::ap_partition&, unsigned, std::ostream*) __asm__ (
+    "_ZN4spot24realizability_simplifierC1ENS_7formulaERKNS_12ap_partitionEjPSo");
 extern "C" void preparation_fault (void* self, spot::formula formula,
-                                   const std::vector<std::string>& inputs, unsigned options,
+                                   const spot::ap_partition& part, unsigned options,
                                    std::ostream* verbose) {
   const char* mode = std::getenv ("ACACIA_TEST_OBLIGATION_FAULT");
   const std::string_view fault = mode ? mode : "";
@@ -244,14 +243,12 @@ extern "C" void preparation_fault (void* self, spot::formula formula,
   if (fault == "prepare-unreal-exit")
     _exit (1);
   using function =
-      void (*) (void*, spot::formula, const std::vector<std::string>&, unsigned, std::ostream*);
-  auto original = reinterpret_cast<function> (
-      dlsym (RTLD_NEXT,
-             "_ZN4spot24realizability_simplifierC1ENS_7formulaERKSt6vectorINSt7__cxx1112basic_"
-             "stringIcSt11char_traitsIcESaIcEEESaIS8_EEjPSo"));
+      void (*) (void*, spot::formula, const spot::ap_partition&, unsigned, std::ostream*);
+  auto original = reinterpret_cast<function> (dlsym (
+      RTLD_NEXT, "_ZN4spot24realizability_simplifierC1ENS_7formulaERKNS_12ap_partitionEjPSo"));
   if (!original)
     throw std::runtime_error ("test preparation lookup failed");
-  original (self, formula, inputs, options, verbose);
+  original (self, formula, part, options, verbose);
 }
 
 namespace {

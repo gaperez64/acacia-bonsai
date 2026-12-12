@@ -167,7 +167,7 @@ namespace acacia::spot_fastpath {
 
     spot::synthesis_info gi;
     gi.sp = spot::synthesis_info::splittype::AUTO;
-    gi.moore = moore;
+    gi.semantics = moore ? spot::synthesis_semantics::Moore : spot::synthesis_semantics::Mealy;
     auto arena = spot::split_2step (good, gi);
     const bool p_out_wins = want_winning_region
         ? spot::solve_parity_game (arena, true)

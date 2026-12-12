@@ -1004,8 +1004,9 @@ namespace {
     // provide inputs to the split function in that case.
     std::vector<std::vector<std::string>> out_part;
     acacia::legacy_phase decomposing ("decomposition");
-    auto [forms, outs] = spot::split_independent_formulas (
-        spot_formula, check_unreal.has_value () ? input_aps : output_aps);
+    const auto part = acacia::literal_ap_partition (
+        spot_formula, check_unreal.has_value () ? input_aps : output_aps, spot::ap_class::Output);
+    auto [forms, outs] = spot::split_independent_formulas (spot_formula, part);
     if (auto* w = acacia::active_worker_record (); w && acacia::phase_records_enabled ()) {
       w->subjobs = std::max (size_t {1}, forms.size ());
       w->subjobs_executed = 0;

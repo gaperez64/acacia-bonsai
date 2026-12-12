@@ -2,6 +2,7 @@
 
 #include "solver/accounting_identity.hh"
 #include "solver/aiger_mode.hh"
+#include "solver/ap_partition.hh"
 #include "solver/bdd_config.hh"
 #include "solver/mealy_to_moore.hh"
 #include "solver/scope_memory.hh"
@@ -93,12 +94,7 @@ namespace acacia::obligation {
       return {outcome::inapplicable, "non_obligation"};
     try {
       accounting_phase preparation ("obligation_preprocessing");
-      // Spot 2.16 sizes its output-AP bitmap before constructing names from
-      // outvars. Keep even absent output APs alive first, without BDD registration.
-      std::vector<spot::formula> output_aps;
-      output_aps.reserve (outputs.size ());
-      for (const auto& output : outputs)
-        output_aps.push_back (spot::formula::ap (output));
+      const auto part = literal_ap_partition (objective, outputs, spot::ap_class::Output);
       if (phase_records_enabled ())
         accounting_identity (
             objective, inputs, outputs, "spot-mtdswa",
@@ -127,8 +123,7 @@ namespace acacia::obligation {
       // Partial/debug returns and exceptions never become verdicts.
       preparation.finish ();
       accounting_phase spot_call ("obligation_spot");
-      const auto answer =
-          spot::obligation_synthesis (objective, dict, outputs, !synthesis, true, -1);
+      const auto answer = spot::obligation_synthesis (objective, dict, part, !synthesis, true, -1);
       spot_call.finish ();
       const auto value = completed (answer, !synthesis);
       if (!synthesis)

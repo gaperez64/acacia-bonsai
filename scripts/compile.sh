@@ -2,23 +2,29 @@
 set -euo pipefail
 
 NPROC=$(nproc)
-SPOT_VERSION=${SPOT_VERSION:-2.16.3}
 
 # --- Compile and install Spot ---
-if pkg-config --exists libspot 2>/dev/null; then
+cd /opt/acacia-bonsai
+spot_commit=$(bash scripts/fetch-spot.sh --commit)
+spot_prefix=/opt/spot-install-$spot_commit
+spot_pc=$spot_prefix/lib/pkgconfig
+if [[ -f "$spot_prefix/.installed" ]] &&
+   PKG_CONFIG_PATH='' PKG_CONFIG_LIBDIR="$spot_pc" pkg-config --exists libspot libbddx; then
     echo "Spot already installed, skipping."
 else
     echo "Compiling Spot (using $NPROC cores)..."
-    cd "/opt/spot/spot-$SPOT_VERSION"
-    ./configure --enable-max-accsets=64 --disable-python
-    make -j"$NPROC"
-    make install
-    ldconfig
-    cd /opt/acacia-bonsai
+    (
+        cd "/opt/spot-$spot_commit"
+        ./configure --prefix="$spot_prefix" --disable-devel --enable-max-accsets=64 --disable-python
+        make -j"$NPROC" DOC_SUBDIR=
+        make DOC_SUBDIR= install
+    )
+    touch "$spot_prefix/.installed"
     echo "Spot installed successfully."
 fi
 
-cd /opt/acacia-bonsai
+export PKG_CONFIG_PATH="$spot_pc${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+export LD_LIBRARY_PATH="$spot_prefix/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
 mapfile -t CONFIG_NAMES < <(python3 scripts/acacia-config.py list-group docker_default)
 failures=()

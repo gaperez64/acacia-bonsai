@@ -1,5 +1,6 @@
 #include "solver/obligation_helper.hh"
 
+#include "solver/ap_partition.hh"
 #include "solver/controller_check.hh"
 #include "solver/scope_memory.hh"
 #include "symcount_arm.hh"
@@ -241,11 +242,13 @@ int main () {
   dict->register_proposition (spot::formula::ap ("i"), &owner);
   dict->register_proposition (spot::formula::ap ("o"), &owner);
   {
-    const auto yes = spot::obligation_synthesis (parse ("G o"), dict, {"o"}, true);
-    const auto no = spot::obligation_synthesis (parse ("G i"), dict, {"o"}, true);
+    const auto part =
+        acacia::literal_ap_partition (parse ("i & o"), {"o"}, spot::ap_class::Output);
+    const auto yes = spot::obligation_synthesis (parse ("G o"), dict, part, true);
+    const auto no = spot::obligation_synthesis (parse ("G i"), dict, part, true);
     require (completed (yes, true) == outcome::real, "realizability=true lost REAL");
     require (completed (no, true) == outcome::unreal, "realizability=true lost UNREAL");
-    const auto wrong = spot::obligation_synthesis (parse ("G !o"), dict, {"o"}, false);
+    const auto wrong = spot::obligation_synthesis (parse ("G !o"), dict, part, false);
     const auto wrong_mealy = spot::mtdswa_strategy_to_mealy (wrong, false, false);
     const auto wrong_aig = spot::mealy_machines_to_aig (
         std::vector<spot::twa_graph_ptr> {wrong_mealy}, "isop", {"i"}, {{"o"}});
@@ -293,7 +296,9 @@ int main () {
           for (const auto& block : {first, second})
             for (const auto& ap : block)
               reference_dict->register_proposition (spot::formula::ap (ap), &reference_owner);
-          auto reference = spot::obligation_synthesis (objective, reference_dict, outputs, true);
+          const auto part =
+              acacia::literal_ap_partition (objective, outputs, spot::ap_class::Output);
+          auto reference = spot::obligation_synthesis (objective, reference_dict, part, true);
           const auto verdict = completed (reference, true);
           require (answer.value == verdict, "registration-order variant disagrees");
           reference.reset ();

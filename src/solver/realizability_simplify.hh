@@ -1,6 +1,7 @@
 #pragma once
 
 #include "phase_records.hh"
+#include "solver/ap_partition.hh"
 #include "solver/diagnostics.hh"
 
 #include <spot/tl/apcollect.hh>
@@ -19,7 +20,8 @@ namespace acacia::realizability {
       auto* diag = acacia::diagnostics::current ();
       acacia::diagnostics::scoped_timer timer (diag ? &diag->rsimp_ms : nullptr);
 #endif
-      spot::realizability_simplifier rsimp (formula, input_aps);
+      const auto part = literal_ap_partition (formula, input_aps, spot::ap_class::Input);
+      spot::realizability_simplifier rsimp (formula, part);
       formula = rsimp.simplified_formula ();
     }
     return before_simplification != formula;

@@ -11,7 +11,7 @@
 
 set -euo pipefail
 
-: "${SPOT_VERSION:=2.16.3}"
+repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 
 echo "== Installing build dependencies =="
 brew install autoconf automake libtool bison flex pkg-config git swig wget curl gcc@14
@@ -30,12 +30,11 @@ curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolcha
 export PATH="$HOME/.cargo/bin:$PATH"
 cargo install cbindgen --version 0.29.4 --locked
 
-echo "== Building Spot ${SPOT_VERSION} =="
+echo "== Building Spot =="
 workdir=$(mktemp -d)
-cd "$workdir"
-wget -q "http://www.lrde.epita.fr/dload/spot/spot-${SPOT_VERSION}.tar.gz"
-tar -xzf "spot-${SPOT_VERSION}.tar.gz"
-cd "spot-${SPOT_VERSION}"
+LIBTOOLIZE=glibtoolize bash "$repo/scripts/fetch-spot.sh" "$workdir/spot"
+cd "$workdir/spot"
+cmp cadical/LICENSE "$repo/LICENSE-CaDiCaL"
 
 # -static-libstdc++ / -static-libgcc embed the GCC runtime into libspot.dylib
 # and libbddx.dylib so the wheel has no dynamic dependency on GCC's
@@ -44,12 +43,13 @@ cd "spot-${SPOT_VERSION}"
 LDFLAGS="-static-libstdc++ -static-libgcc" \
 ./configure \
     --prefix=/opt/spot_install \
+    --disable-devel \
     --enable-max-accsets=64 \
     --disable-python \
     --disable-static \
     --disable-doxygen
-make -j"$(sysctl -n hw.logicalcpu)"
-sudo make install
+make -j"$(sysctl -n hw.logicalcpu)" DOC_SUBDIR=
+sudo make DOC_SUBDIR= install
 
 echo "== Spot installed =="
 PKG_CONFIG_PATH=/opt/spot_install/lib/pkgconfig pkg-config --modversion libspot

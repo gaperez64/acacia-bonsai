@@ -1,7 +1,6 @@
 FROM gcc:14.2-bookworm
 
 ARG DEBIAN_FRONTEND=noninteractive
-ARG SPOT_VERSION=2.16.3
 
 # Build tools + SWIG (needed for acacia Python bindings) + Spot build deps
 RUN apt-get update && \
@@ -26,14 +25,13 @@ RUN pip3 install --break-system-packages notebook ipykernel
 # Build Spot WITH Python bindings into /opt/spot_install.
 # (The project's compile.sh uses --disable-python; this image explicitly
 # enables the bindings since that is the whole point of a Jupyter image.)
+COPY scripts/fetch-spot.sh /tmp/fetch-spot.sh
+RUN bash /tmp/fetch-spot.sh /opt/spot
 WORKDIR /opt/spot
-RUN wget -q https://www.lrde.epita.fr/dload/spot/spot-${SPOT_VERSION}.tar.gz \
-    && tar -xzf spot-${SPOT_VERSION}.tar.gz \
-    && rm spot-${SPOT_VERSION}.tar.gz
-WORKDIR /opt/spot/spot-${SPOT_VERSION}
-RUN ./configure --enable-max-accsets=64 --prefix=/opt/spot_install \
-    && make -j"$(nproc)" \
-    && make install \
+RUN ./configure --disable-devel --enable-max-accsets=64 --enable-python --prefix=/opt/spot_install \
+    && make -j"$(nproc)" DOC_SUBDIR= \
+    && make DOC_SUBDIR= install \
+    && install -Dm644 cadical/LICENSE /usr/share/doc/acacia-bonsai/LICENSE-CaDiCaL \
     && echo "/opt/spot_install/lib" > /etc/ld.so.conf.d/spot.conf \
     && ldconfig
 

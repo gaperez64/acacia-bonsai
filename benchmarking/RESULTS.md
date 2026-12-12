@@ -2,6 +2,10 @@
 
 [Measurement protocol](README.md) and [evidence index](evidence-index.tsv).
 
+## 2026-12-12: Spot next@7b83019e fixes #672 with no loss against master
+
+Archive `spotbump-gates-20261212`. Pinning Spot to the unreleased `next` commit 7b83019e (fix for Spot #672, acacia #500) passes G0, G4, G1, G3 on the SYNTCOMP25 and SYNTCOMP26 panels (with control), G5 and the 526-seed P4 replay. The full SYNTCOMP26 screen at 17 s and 8G decides 1,416 against master's 1,414, with no loss, no verdict flip and no conflict; PAR-2 4,456.2 → 4,363.5 s. The two gains are g-unreal-314 and ltl2dba_R_pb_10_pe_. Both builds are release+LTO as in final2-20261130; the base is master a6e343b7 on Spot 2.16.3.
+
 ## 2026-12-01: Master after #489 leads every series at 17, 60 and 120 s with no loss against the RC
 
 Archives `final2-20261130` and `base120-20261129`. Master 9032c73f ran all 1,524 SYNTCOMP26 inputs in
