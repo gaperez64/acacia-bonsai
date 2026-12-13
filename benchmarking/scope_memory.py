@@ -13,6 +13,8 @@ import threading
 import time
 from collections import Counter
 
+from benchlib import current_cgroup, read_memory_events
+
 MEMORY_COLUMNS = ["scope_memory_peak_source", "scope_memory_peak_missing_reason",
                   "scope_memory_events", "scope_memory_events_source", "scope_memory_events_missing_reason",
                   "memory_cgroup", "memory_oom_group", "max_process_rss_source", "max_process_rss_missing_reason"]
@@ -124,10 +126,7 @@ def read_memory(cgroup):
     except (OSError, ValueError) as error:
         result["scope_memory_peak_missing_reason"] = f"memory.peak: {error}"
     try:
-        events = dict(line.split() for line in (cgroup / "memory.events").read_text().splitlines())
-        events = {key: int(value) for key, value in events.items()}
-        if any(value < 0 for value in events.values()) or not {"oom", "oom_kill"} <= events.keys():
-            raise ValueError("incomplete or negative memory.events")
+        events = read_memory_events(cgroup)
         result["scope_memory_events"] = json.dumps(events, sort_keys=True)
     except (OSError, ValueError) as error:
         result["scope_memory_events_missing_reason"] = f"memory.events: {error}"
@@ -268,13 +267,6 @@ def memory_limit(value):
     if not match:
         raise ValueError(f"unsupported memory limit {value!r}")
     return str(int(match[1]) * 1024 ** ("KMGT".index(match[2].upper()) + 1 if match[2] else 0))
-
-
-def current_cgroup(root=pathlib.Path("/sys/fs/cgroup"), proc=pathlib.Path("/proc/self/cgroup")):
-    for line in proc.read_text().splitlines():
-        if line.startswith("0::/"):
-            return root / line[4:]
-    raise RuntimeError("cgroup v2 membership unavailable")
 
 
 def own_invocation(state, cmd, memory_max, swap_max, *, oom_group=False):

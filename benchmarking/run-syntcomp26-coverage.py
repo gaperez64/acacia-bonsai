@@ -39,13 +39,13 @@ import shlex
 import shutil
 import subprocess
 import sys
-from benchlib import campaign_scope_guard
+from benchlib import build_pair_command, campaign_scope_guard
 from benchlib import read_part, run_process_group, run_systemd_scope
 from suite_paths import load_source_map, read_tlsf_source_entries
 import datetime
 from types import SimpleNamespace
 import tempfile
-from scope_memory import append_memory_sidecar, memory_fields, write_memory_sidecar
+from scope_memory import append_memory_sidecar, atomic_json, memory_fields, write_memory_sidecar
 from benchlib import (
     classify_run,
     write_csv,
@@ -62,11 +62,15 @@ import uuid
 from benchlib import dispatch_mode
 from benchlib import (
     CACTUS_NON_SOLVED_RESULTS,
+    CAV_TLSF_FRONTS,
     TOOL_EXIT_CODES,
     RunResult,
+    verdict_from_output,
 )
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+NATIVE_LTLSYNT_SHA256 = "3353007b0e50886c676c34cf6491a2abf44c1c135dd165ce7861fbf5ac454d3e"
+FROZEN_ACACIA1X_SHA256 = "75fabd3c081030512a0fa5348244aee7382144e0043eb1da2b581651edf84cd8"
 DECISIVE_RESULTS = {"REALIZABLE", "UNREALIZABLE"}
 NORMALIZED_RESULTS = {
     "REALIZABLE",
@@ -80,6 +84,9 @@ NORMALIZED_RESULTS = {
     # this: the untimed SyFCo conversion failed, so no solver ran.
     "SYFCO-FAIL",
 }
+ADJUDICATION_COLUMNS = {"raw_result", "adjudication_reason"}
+CAMPAIGN_COLUMNS = ("reported_verdict", "tlsf_sha256")
+CACTUS_RESULT_MAP = {"MEMOUT": "RESOURCE_LIMIT", "CRASH": "ERROR", "UNVERIFIED": "UNKNOWN"}
 OUTPUT_COLUMNS = [
     "solver_label",
     "instance",
@@ -376,7 +383,7 @@ def sha256_file(path: pathlib.Path) -> str:
             for chunk in iter(lambda: stream.read(1024 * 1024), b""):
                 digest.update(chunk)
     except OSError as error:
-        raise CoverageError(f"cannot hash binary {path}: {error}") from error
+        raise CoverageError(f"cannot hash {path}: {error}") from error
     return digest.hexdigest()
 
 
@@ -406,6 +413,7 @@ def atomic_write_tsv(
     """Atomically replace a complete TSV file."""
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    omitted = {*MEMORY_COLUMNS, *CAMPAIGN_COLUMNS}.difference(columns)
     try:
         with temporary.open("w", encoding="utf-8", newline="") as stream:
             writer = csv.DictWriter(
@@ -413,7 +421,7 @@ def atomic_write_tsv(
             )
             writer.writeheader()
             writer.writerows({key: value for key, value in row.items()
-                              if key not in MEMORY_COLUMNS or key in columns} for row in rows)
+                              if key not in omitted} for row in rows)
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, path)
@@ -429,6 +437,7 @@ def load_output(
     *,
     allow_missing_memory: bool = False,
     expect_route_columns: bool | None = None,
+    for_resume: bool = False,
 ) -> list[dict[str, str]]:
     try:
         stream = path.open(encoding="utf-8", newline="")
@@ -440,8 +449,16 @@ def load_output(
         optional = set(MEMORY_COLUMNS)
         if allow_missing_memory:
             optional |= {"max_process_rss_bytes", "scope_memory_peak_bytes"}
-        header = [column for column in (reader.fieldnames or []) if column not in optional]
-        expected = [[column for column in columns if column not in optional]
+        present = set(reader.fieldnames or [])
+        adjudicated = ADJUDICATION_COLUMNS <= present
+        if adjudicated and for_resume:
+            raise CoverageError(f"{path}: resume requires raw observations")
+        ignored_columns = optional | set(CAMPAIGN_COLUMNS)
+        if adjudicated:
+            ignored_columns |= ADJUDICATION_COLUMNS
+        header = [column for column in (reader.fieldnames or [])
+                  if column not in ignored_columns]
+        expected = [[column for column in columns if column not in ignored_columns]
                     for columns in (
                         OUTPUT_COLUMNS,
                         legacy_columns,
@@ -449,7 +466,7 @@ def load_output(
                         OUTPUT_COLUMNS + DERIVED_COLUMNS,
                         OUTPUT_COLUMNS + ROUTE_COLUMNS + DERIVED_COLUMNS,
                     )]
-        if header not in expected or len(set(reader.fieldnames or [])) != len(reader.fieldnames or []):
+        if header not in expected or len(present) != len(reader.fieldnames or []):
             raise CoverageError(
                 f"resume output {path} has an unexpected header; expected "
                 + "\t".join(OUTPUT_COLUMNS)
@@ -470,11 +487,17 @@ def load_output(
                 raise CoverageError(
                     f"resume output {path}:{line_number} has invalid cap_s"
                 ) from None
-            if row["result"] not in NORMALIZED_RESULTS:
+            if adjudicated and (row["raw_result"] not in NORMALIZED_RESULTS
+                                or not row["adjudication_reason"]):
+                raise CoverageError(f"{path}:{line_number}: missing adjudication")
+            if not (row["result"] in NORMALIZED_RESULTS
+                    or adjudicated and row["result"] == "UNVERIFIED"):
                 raise CoverageError(
                     f"resume output {path}:{line_number} has invalid result "
                     f"{row['result']!r}"
                 )
+            if not (adjudicated or for_resume) and row["binary_sha256"] == FROZEN_ACACIA1X_SHA256:
+                raise CoverageError(f"{path}: run cav/adjudicate-v1.py before reporting Acacia v1")
             if row["expectation_source"] not in {"status", "exception", "none"}:
                 raise CoverageError(
                     f"resume output {path}:{line_number} has invalid "
@@ -770,7 +793,7 @@ def write_summary(
 
 
 def summarize_main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(description="Rebuild a summary from saved raw observations.")
+    parser = argparse.ArgumentParser(description="Summarize saved runs. Acacia v1 requires adjudicated runs.")
     parser.add_argument("--runs", required=True, type=pathlib.Path)
     parser.add_argument("--solver-label", help="default: summarize every label independently")
     parser.add_argument("--list", type=pathlib.Path, help="explicit panel, including missing IDs")
@@ -889,7 +912,7 @@ def load_uniform_observations(
             raise CoverageError(f"{context}: invalid still_unsolved_at_max_cap")
         solved = row["still_unsolved_at_max_cap"] == "false"
         status = row["decisive_result"] if solved else row["failure_kind_at_max_cap"]
-        result = {"MEMOUT": "RESOURCE_LIMIT", "CRASH": "ERROR"}.get(status, status)
+        result = CACTUS_RESULT_MAP.get(status, status)
         if solved:
             if status not in DECISIVE_RESULTS:
                 raise CoverageError(f"{context}: solved row needs a REALIZABLE/UNREALIZABLE verdict")
@@ -922,7 +945,7 @@ def export_cactus_csv(
     csv_rows, sidecar_rows = [], []
     for instance, observed in observations.items():
         status = observed["result"]
-        result = {"MEMOUT": "RESOURCE_LIMIT", "CRASH": "ERROR"}.get(status, status)
+        result = CACTUS_RESULT_MAP.get(status, status)
         seconds = float(observed["seconds"]) if status in DECISIVE_RESULTS else expected_cap
         csv_rows.append((instance, result, seconds, int(observed["exit_code"])))
         sidecar_rows.append({
@@ -981,6 +1004,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--list", required=True, metavar="PATH")
     parser.add_argument("--tlsf-map", required=True, metavar="PATH")
     parser.add_argument("--tlsf-corpus", required=True, metavar="DIR")
+    parser.add_argument("--record-tlsf-sha256", action="store_true",
+                        help="record TLSF hashes for Acacia v1 peer adjudication")
     parser.add_argument(
         "--status-exceptions",
         type=pathlib.Path,
@@ -1035,12 +1060,36 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def cav_runtime(front, identity_binary):
+    spot = front == "ltlsynt-T"
+    variable = "LTLSYNT" if spot else "ACACIA1X"
+    executable = shutil.which(os.environ.get(variable, ""))
+    if executable is None:
+        raise CoverageError(f"set {variable} to the campaign executable")
+    backend = pathlib.Path(executable).resolve()
+    if identity_binary is not None and identity_binary.resolve() != backend:
+        raise CoverageError(f"--binary-identity differs from {variable} ({backend})")
+    runtime = {variable: {"path": str(backend), "sha256": sha256_file(backend)}}
+    if spot and runtime[variable]["sha256"] != NATIVE_LTLSYNT_SHA256:
+        raise CoverageError(f"LTLSYNT must be the pinned native Spot 7b83019e build: {backend}")
+    if not spot and runtime[variable]["sha256"] != FROZEN_ACACIA1X_SHA256:
+        raise CoverageError(f"ACACIA1X must be the frozen TACAS'23 build: {backend}")
+    return runtime, runtime[variable]["sha256"]
+
+
 def run(args: argparse.Namespace) -> int:
     binary = pathlib.Path(args.bin).resolve()
     if not binary.is_file():
         raise CoverageError(f"binary does not exist: {binary}")
     if not os.access(binary, os.X_OK):
         raise CoverageError(f"binary is not executable: {binary}")
+    identity_binary = getattr(args, "binary_identity", None)
+    cav_front = binary.name in CAV_TLSF_FRONTS
+    result_tool = "acacia1x" if binary.name == "acacia1x-T" else "acacia"
+    runtime_env = {}
+    if cav_front:
+        runtime, binary_sha256 = cav_runtime(binary.name, identity_binary)
+        runtime_env = {key: entry["path"] for key, entry in runtime.items()}
 
     instances = select_instances(
         read_instance_list(pathlib.Path(args.list)), args.start_after, args.limit
@@ -1070,10 +1119,11 @@ def run(args: argparse.Namespace) -> int:
     except ValueError as error:
         raise CoverageError(f"invalid --flags value: {error}") from error
 
-    identity_binary = getattr(args, "binary_identity", None)
     if identity_binary is not None and not identity_binary.is_file():
         raise CoverageError(f"binary identity does not exist: {identity_binary}")
-    binary_sha256 = sha256_file(identity_binary or binary)
+    if not cav_front:
+        binary_sha256 = sha256_file(identity_binary or binary)
+    provisional_v1 = binary_sha256 == FROZEN_ACACIA1X_SHA256
     acacia_sha = args.acacia_sha if args.acacia_sha is not None else git_head()
     records_root = getattr(args, "worker_records_dir", None)
     if records_root is not None:
@@ -1088,6 +1138,10 @@ def run(args: argparse.Namespace) -> int:
     output_columns = (
         OUTPUT_COLUMNS + ROUTE_COLUMNS if route_records_root is not None else OUTPUT_COLUMNS
     )
+    if cav_front:
+        output_columns = [*output_columns, "reported_verdict"]
+    if cav_front or provisional_v1 or getattr(args, "record_tlsf_sha256", False):
+        output_columns = [*output_columns, "tlsf_sha256"]
     run_metadata = {
         "acacia_sha": acacia_sha, "binary_sha256": binary_sha256,
         "preset": args.preset, "flags": args.flags,
@@ -1099,9 +1153,16 @@ def run(args: argparse.Namespace) -> int:
         "worker_records_dir": str(records_root) if records_root else "",
     }
     output = pathlib.Path(args.output)
+    if cav_front:
+        runtime_manifest = output.with_name(f"{output.stem}-runtime.sha256.json")
+        manifest = (json.loads(runtime_manifest.read_text())
+                    if args.resume and output.exists() and runtime_manifest.exists() else {})
+        if manifest.get(args.solver_label, runtime) != runtime:
+            raise CoverageError("resume runtime differs from recorded campaign")
+        manifest[args.solver_label] = runtime
     if args.resume and output.exists():
         rows = load_output(
-            output, expect_route_columns=route_records_root is not None
+            output, expect_route_columns=route_records_root is not None, for_resume=True,
         )
         if rows and "provenance" in rows[0]:
             raise CoverageError(f"resume output {output} is a derived series, not a run")
@@ -1114,7 +1175,12 @@ def run(args: argparse.Namespace) -> int:
         # Empty scope IDs preserve the distinction from a measured identifier.
         with output.open(newline="") as stream:
             previous_columns = next(csv.reader(stream, delimiter="\t"))
-        if previous_columns != output_columns:
+        output_columns = [column for column in output_columns if column not in CAMPAIGN_COLUMNS] + [
+            column for column in CAMPAIGN_COLUMNS if column in previous_columns or column in output_columns
+        ]
+        if previous_columns not in (output_columns, [
+            column for column in output_columns if column != "tlsf_sha256"
+        ]):
             original = output.with_name(f"{output.stem}-legacy.tsv")
             if original.exists():
                 raise CoverageError(f"refusing to overwrite original observations {original}")
@@ -1123,6 +1189,11 @@ def run(args: argparse.Namespace) -> int:
     else:
         rows = []
         atomic_write_tsv(output, output_columns, rows)
+
+    if cav_front:
+        atomic_json(runtime_manifest, manifest)
+        transcripts = output.with_name(f"{output.stem}-transcripts")
+        transcripts.mkdir(exist_ok=True)
 
     requested = load_requested_caps(output) if args.resume else {}
     requested.setdefault(args.solver_label, set()).update(args.caps)
@@ -1147,13 +1218,13 @@ def run(args: argparse.Namespace) -> int:
             for row in conflict_rows
         }
         collected_conflict_keys = {key for key in conflict_keys if key[0] == args.solver_label}
-        if collected_conflict_keys and args.conflict_policy == "stop":
+        if not provisional_v1 and collected_conflict_keys and args.conflict_policy == "stop":
             write_summary(output, args.solver_label, None, rows, max(args.caps))
             print(f"unresolved verdict conflicts: {conflicts_path}", file=sys.stderr)
             return 1
 
     for row in rows:
-        if row["solver_label"] != args.solver_label:
+        if provisional_v1 or row["solver_label"] != args.solver_label:
             continue
         conflict = conflict_row(row, expectations, rows)
         if conflict is not None and args.conflict_policy == "stop":
@@ -1180,7 +1251,7 @@ def run(args: argparse.Namespace) -> int:
     }
     decisive_caps: dict[tuple[str, str], set[int]] = {}
     for row in rows:
-        if row["result"] in DECISIVE_RESULTS:
+        if not provisional_v1 and row["result"] in DECISIVE_RESULTS:
             key = (row["solver_label"], row["instance"])
             decisive_caps.setdefault(key, set()).add(int(row["cap_s"]))
 
@@ -1208,18 +1279,20 @@ def run(args: argparse.Namespace) -> int:
                 if completed_key in completed_keys:
                     continue
                 tlsf_file, tlsf_path = targets[instance]
+                tlsf_sha256 = sha256_file(tlsf_path) if "tlsf_sha256" in output_columns else ""
                 cmd = [str(binary), *flags, "-T", str(tlsf_path)]
                 # Linux collects wait4 counters in the lifecycle owner, so
                 # its child PID is the solver rather than a time wrapper.
                 if getattr(args, "collect_rusage", False) and sys.platform != "linux":
                     cmd = ["/usr/bin/time", "-q", "-f", "ACACIA_RUSAGE %U %S %M", *cmd]
-                run_env = None
-                child_env_overrides: dict[str, str] = {}
+                run_env = dict(os.environ, **runtime_env) if runtime_env else None
+                child_env_overrides = dict(runtime_env)
                 if records_root is not None:
                     safe_label = re.sub(r"[^A-Za-z0-9_.-]", "_", args.solver_label)
                     directory = records_root / safe_label / str(cap) / pathlib.Path(instance).name
                     directory.mkdir(parents=True, exist_ok=True)
-                    run_env = dict(os.environ, ACACIA_SPOT_CAPTURE_DIR=str(directory),
+                    run_env = dict(os.environ if run_env is None else run_env,
+                                   ACACIA_SPOT_CAPTURE_DIR=str(directory),
                                    ACACIA_DIAG_INSTANCE=instance)
                     child_env_overrides.update({
                         "ACACIA_SPOT_CAPTURE_DIR": str(directory),
@@ -1249,7 +1322,7 @@ def run(args: argparse.Namespace) -> int:
                         unit_prefix="acacia-syntcomp26-coverage",
                         env=run_env,
                         **({"scope_env": child_env_overrides}
-                           if phase_records_root is not None else {}),
+                           if runtime_env or phase_records_root is not None else {}),
                     )
                 else:
                     safe_label = re.sub(r"[^A-Za-z0-9_.-]", "_", args.solver_label)
@@ -1278,7 +1351,9 @@ def run(args: argparse.Namespace) -> int:
                         env=run_env,
                         scope_env=child_env_overrides,
                     )
-                result, resource_reason = normalize_result(solver_run)
+                result, resource_reason = normalize_result(solver_run, result_tool)
+                if cav_front and result == "ERROR" and solver_run.returncode == 2:
+                    result = "UNKNOWN"
                 cpu_seconds = (solver_run.cpu_seconds
                                if getattr(args, "collect_rusage", False) else None)
                 usage = re.search(r"^ACACIA_RUSAGE ([0-9.]+) ([0-9.]+) ([0-9]+)$",
@@ -1317,22 +1392,33 @@ def run(args: argparse.Namespace) -> int:
                                max_process_rss_missing_reason="")
                 if route_path is not None:
                     row.update(route_record_fields(route_path))
+                if "reported_verdict" in output_columns:
+                    reported = verdict_from_output(solver_run.stdout) if cav_front else None
+                    row["reported_verdict"] = reported or ""
+                if "tlsf_sha256" in output_columns:
+                    row["tlsf_sha256"] = tlsf_sha256
+                if cav_front and solver_run.raw_stdout is not None and solver_run.raw_stderr is not None:
+                    (transcripts / f"{run_index}.stdout").write_bytes(solver_run.raw_stdout)
+                    (transcripts / f"{run_index}.stderr").write_bytes(solver_run.raw_stderr)
                 writer.writerow({column: row[column] for column in output_columns})
                 stream.flush()
                 os.fsync(stream.fileno())
                 append_memory_sidecar(output, row)
                 rows.append(row)
                 completed_keys.add(completed_key)
-                if result in DECISIVE_RESULTS:
+                if not provisional_v1 and result in DECISIVE_RESULTS:
                     decisive_caps.setdefault(
                         (args.solver_label, instance), set()
                     ).add(cap)
+                result_field = "raw_result" if provisional_v1 else "result"
                 print(
-                    f"cap={cap}s instance={instance} result={result} "
+                    f"cap={cap}s instance={instance} {result_field}={result} "
                     f"seconds={solver_run.seconds:.3f}"
                 )
                 run_index += 1
 
+                if provisional_v1:
+                    continue
                 conflict = conflict_row(row, expectations, rows)
                 if conflict is not None and args.conflict_policy == "stop":
                     append_tsv_row(conflicts_path, CONFLICT_COLUMNS, conflict)
@@ -1351,10 +1437,13 @@ def run(args: argparse.Namespace) -> int:
                         append_tsv_row(conflicts_path, CONFLICT_COLUMNS, conflict)
                         conflict_keys.add(key)
 
+    print(f"wrote {output}")
+    if provisional_v1:
+        print("run cav/adjudicate-v1.py before reporting Acacia v1")
+        return 0
     summary_path = write_summary(
         output, args.solver_label, None, rows, max(args.caps)
     )
-    print(f"wrote {output}")
     print(f"wrote {summary_path}")
     if args.conflict_policy == "collect":
         conflict_count = len(collected_conflict_keys)
@@ -1460,36 +1549,7 @@ def subset_read_tlsf_map(path, tlsf_corpus=None):
     return tlsf_map
 
 
-def subset_build_command(tool, binary, ltl, ins, outs, semantics=None):
-    """Return the argv for one tool on one .ltl/.part pair."""
-    # This is the single place where each tool's CLI shape is defined.
-    if tool == "acacia":
-        return [binary, "-F", ltl, "-i", ins, "-o", outs]
-    if tool == "acacia1x":
-        return [
-            binary,
-            "-c",
-            "BOTH",
-            "-F",
-            ltl,
-            "--ins",
-            ins,
-            "--outs",
-            outs,
-        ]
-    if tool == "ltlsynt":
-        cmd = [
-            binary,
-            "--realizability",
-            "-F",
-            ltl,
-            f"--ins={ins}",
-            f"--outs={outs}",
-        ]
-        if semantics is not None:
-            cmd.append(f"--semantics={semantics}")
-        return cmd
-    raise ValueError(f"unknown tool: {tool}")
+subset_build_command = build_pair_command
 
 
 def subset__parse_tlsf_semantics(semantics):

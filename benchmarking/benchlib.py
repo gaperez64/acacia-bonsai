@@ -22,7 +22,16 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import Callable
 
-VERDICT_RE = re.compile(r"(?:^|\]\s)(UNREALIZABLE|REALIZABLE)\s*$", re.MULTILINE)
+from solver_runtime import (
+    TOOL_EXIT_CODES as TOOL_EXIT_CODES,
+    VERDICT_RE as VERDICT_RE,
+    _terminate_process_group,
+    current_cgroup as current_cgroup,
+    read_memory_events as read_memory_events,
+    verdict_from_output as verdict_from_output,
+)
+
+CAV_TLSF_FRONTS = frozenset({"acacia1x-T", "ltlsynt-T"})
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
@@ -187,28 +196,8 @@ class RunResult:
     max_process_rss_source: str = ""
     max_process_rss_missing_reason: str = "unscoped invocation: process RSS not collected"
     cpu_seconds: float | None = None
-
-
-def _terminate_process_group(proc: subprocess.Popen, grace: float = 2.0) -> None:
-    """Terminate a still-running process group, escalating after a short grace period."""
-    try:
-        os.killpg(proc.pid, signal.SIGTERM)
-    except ProcessLookupError:
-        return
-    deadline = time.monotonic() + grace
-    while time.monotonic() < deadline:
-        proc.poll()
-        try:
-            os.killpg(proc.pid, 0)
-        except ProcessLookupError:
-            return
-        time.sleep(0.05)
-    try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        return
-    if proc.poll() is None:
-        proc.wait()
+    raw_stdout: bytes | None = None
+    raw_stderr: bytes | None = None
 
 
 def _user_scope_running(unit: str) -> bool | None:
@@ -444,20 +433,25 @@ def run_process_group(
     capture_filter: Callable[[str], bool] | None = None,
     capture_consumer: Callable[[str], None] | None = None,
     timeout_handler: Callable[[], None] | None = None,
+    *,
+    capture_bytes: bool = False,
 ) -> RunResult:
     """Run cmd in a new process group and kill the whole group on timeout."""
     started = time.monotonic()
+    unfiltered = capture_filter is None and capture_consumer is None
+    capture_bytes = capture_bytes and unfiltered
     proc = subprocess.Popen(
         cmd,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
+        text=not capture_bytes,
         env=env,
         start_new_session=True,
     )
     try:
         timed_out = False
-        if capture_filter is None and capture_consumer is None:
+        raw_stdout = raw_stderr = None
+        if unfiltered:
             try:
                 stdout, stderr = proc.communicate(timeout=timeout)
             except subprocess.TimeoutExpired:
@@ -476,8 +470,13 @@ def run_process_group(
                     except ProcessLookupError:
                         pass
                     stdout, stderr = proc.communicate()
-            stdout_bytes = len(stdout.encode())
-            stderr_bytes = len(stderr.encode())
+            if capture_bytes:
+                raw_stdout, raw_stderr = stdout, stderr
+                stdout_bytes, stderr_bytes = len(raw_stdout), len(raw_stderr)
+                stdout = raw_stdout.decode("utf-8", errors="replace")
+                stderr = raw_stderr.decode("utf-8", errors="replace")
+            else:
+                stdout_bytes, stderr_bytes = len(stdout.encode()), len(stderr.encode())
         else:
             retained_lines: list[list[str]] = [[], []]
             raw_sizes = [0, 0]
@@ -532,6 +531,8 @@ def run_process_group(
             timed_out,
             stdout_bytes,
             stderr_bytes,
+            raw_stdout=raw_stdout,
+            raw_stderr=raw_stderr,
         )
         return result
     finally:
@@ -588,8 +589,11 @@ def run_systemd_scope(
 
     if not unit_prefix.startswith("acacia-"):
         raise ValueError("unit_prefix must start with 'acacia-' so campaign sweeps can find it")
+    cav_front = pathlib.Path(cmd[0]).name in CAV_TLSF_FRONTS
+    capture_options = {"capture_bytes": True} if cav_front else {}
     if sys.platform != "linux":
-        result = run_process_group(cmd, timeout, env, capture_filter, capture_consumer)
+        result = run_process_group(cmd, timeout, env, capture_filter, capture_consumer,
+                                   **capture_options)
         return replace(result,
                        scope_memory_peak_missing_reason="unsupported: cgroup v2 requires Linux",
                        scope_memory_events_missing_reason="unsupported: cgroup v2 requires Linux",
@@ -636,15 +640,21 @@ def run_systemd_scope(
                 signal.signal(handled, cleanup_on_signal)
         try:
             run = run_process_group(scoped_cmd, timeout, env, capture_filter,
-                                    capture_consumer, timeout_handler=observer.cancel)
+                                    capture_consumer, timeout_handler=observer.cancel,
+                                    **capture_options)
             observer.finished.wait(1)
             snapshot = dict(observer.snapshot)
             workload_returncode = snapshot.pop("workload_returncode", run.returncode)
             returncode = run.returncode if run.timed_out else workload_returncode
             events = json.loads(snapshot.get("scope_memory_events") or "{}")
+            limited = bool(events.get("oom_kill", 0)) and returncode != 0
+            if cav_front:
+                # Acacia v1 can report REALIZABLE when a worker is OOM-killed.
+                limited = any(events.get(key, 0) for key in ("oom", "oom_kill", "oom_group_kill"))
+                if returncode in (0, 1) and not events:
+                    returncode = 2
             return replace(run, returncode=returncode, scope_unit=f"{unit}.scope", **snapshot,
-                           resource_limited=bool(events.get("oom_kill", 0))
-                           and returncode != 0 and not run.timed_out)
+                           resource_limited=limited and not run.timed_out)
         finally:
             # The observer has read before ack/normal deletion or timeout stop.
             # If the owner failed to publish, leave explicit missing reasons.
@@ -673,23 +683,6 @@ def par2(solved_seconds: float, unsolved: int, timeout: float) -> float:
     return solved_seconds + 2.0 * timeout * unsolved
 
 
-def verdict_from_output(text: str | None, *, on_conflict: str = "last") -> str | None:
-    """Parse line-anchored verdicts so a diagnostic containing the word cannot flip one.
-
-    Accept bare verdicts and utils::vout-prefixed lines. Conflicting verdicts
-    return None by default, or raise ValueError when on_conflict is "raise".
-    """
-    if not text:
-        return None
-    matches = VERDICT_RE.findall(text)
-    verdicts = set(matches)
-    if len(verdicts) > 1:
-        if on_conflict == "raise":
-            raise ValueError(f"conflicting printed verdicts: {sorted(verdicts)}")
-        return None
-    return matches[-1] if matches else None
-
-
 def parse_acacia_result(stdout_stderr: str) -> str:
     verdict = verdict_from_output(stdout_stderr)
     if verdict is not None:
@@ -699,15 +692,6 @@ def parse_acacia_result(stdout_stderr: str) -> str:
         return "TIMEOUT"
     return "UNKNOWN"
 
-
-TOOL_EXIT_CODES = {
-    "acacia": {"REALIZABLE": 0, "UNREALIZABLE": 1, "UNKNOWN": 2},
-    # Acacia v1 reports UNKNOWN as 3, not 2.
-    "acacia1x": {"REALIZABLE": 0, "UNREALIZABLE": 1, "UNKNOWN": 3},
-    # Verified behaviorally identical to Acacia: ltlsynt previously expressed
-    # UNKNOWN=2 as a trailing special case instead of including it in its table.
-    "ltlsynt": {"REALIZABLE": 0, "UNREALIZABLE": 1, "UNKNOWN": 2},
-}
 
 # Vocabulary of run-subset.py CSVs and the cactus reporting view. Coverage
 # exports normalize failure subtypes to this view without reclassifying runs.
@@ -738,6 +722,20 @@ def classify_run(run: RunResult, tool: str = "acacia") -> str:
 
 def classify_acacia_run(run: RunResult) -> str:
     return classify_run(run, "acacia")
+
+
+def build_pair_command(tool, binary, ltl, ins, outs, semantics=None):
+    """Return the argv for one tool on one .ltl/.part pair."""
+    if tool == "acacia":
+        return [binary, "-F", ltl, "-i", ins, "-o", outs]
+    if tool == "acacia1x":
+        return [binary, "-c", "BOTH", "-F", ltl, "--ins", ins, "--outs", outs]
+    if tool == "ltlsynt":
+        cmd = [binary, "--realizability", "-F", ltl, f"--ins={ins}", f"--outs={outs}"]
+        if semantics is not None:
+            cmd.append(f"--semantics={semantics}")
+        return cmd
+    raise ValueError(f"unknown tool: {tool}")
 
 
 def read_part(path: str | pathlib.Path) -> tuple[str, str]:

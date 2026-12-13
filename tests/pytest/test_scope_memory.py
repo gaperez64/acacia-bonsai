@@ -241,17 +241,21 @@ def test_one_statistic_can_be_missing_without_erasing_another(tmp_path):
     assert result["scope_memory_events_missing_reason"]
 
 
-@pytest.mark.parametrize("timeout,exit_code,workload_code,kills,limited", [
-    (False, 0, 0, 0, False), (True, 124, -9, 0, False),
-    (False, 0, 0, 1, False), (False, 137, -9, 3, True),
-    (False, 143, -15, 0, False), (False, 143, 143, 0, False),
-    (False, 1, 1, 1, True),
+@pytest.mark.parametrize("timeout,exit_code,workload_code,kills,limited,front", [
+    (False, 0, 0, 0, False, "solver"), (True, 124, -9, 0, False, "solver"),
+    (False, 0, 0, 1, False, "solver"), (False, 137, -9, 3, True, "solver"),
+    (False, 143, -15, 0, False, "solver"), (False, 143, 143, 0, False, "solver"),
+    (False, 1, 1, 1, True, "solver"),
+    (False, 0, 0, 0, False, "ltlsynt-T"),
+    (False, 0, 0, 1, True, "acacia1x-T"),
+    (False, 0, 0, None, False, "acacia1x-T"),
 ])
 def test_existing_runner_collects_before_stop_and_uses_fresh_scope(
-        monkeypatch, tmp_path, timeout, exit_code, workload_code, kills, limited):
+        monkeypatch, tmp_path, timeout, exit_code, workload_code, kills, limited, front):
     monkeypatch.setattr(benchlib, "ROOT", tmp_path)
     groups, stopped = [], []
     def run(cmd, cap, env, capture_filter, capture_consumer, **kwargs):
+        assert kwargs.get("capture_bytes", False) == (front in benchlib.CAV_TLSF_FRONTS)
         unit = next(arg for arg in cmd if arg.startswith("--unit="))
         assert unit not in groups
         groups.append(unit)
@@ -282,11 +286,15 @@ def test_existing_runner_collects_before_stop_and_uses_fresh_scope(
     monkeypatch.setattr(benchlib, "run_process_group", run)
     monkeypatch.setattr(benchlib, "_stop_user_scope", stopped.append)
     for _ in range(2):
-        result = benchlib.run_systemd_scope(["solver"], 17, "8G")
+        result = benchlib.run_systemd_scope([front], 17, "8G")
         assert result.memory_peak_bytes == 4096
         assert result.max_process_rss_bytes == 2048
         assert result.resource_limited == limited
-        assert result.returncode == (124 if timeout else workload_code)
+        expected = 124 if timeout else workload_code
+        if front == "acacia1x-T":
+            expected = 2 if kills is None else workload_code
+            assert result.stdout == "REALIZABLE\n"
+        assert result.returncode == expected
         spec = importlib.util.spec_from_file_location(
             "memory_coverage", ROOT / "benchmarking/run-syntcomp26-coverage.py")
         coverage = importlib.util.module_from_spec(spec)
