@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+
+
+def main():
+    if len(sys.argv) != 3 or sys.argv[1] != "-T":
+        print(f"usage: {Path(sys.argv[0]).name} -T file.tlsf", file=sys.stderr)
+        return 2
+    binary = os.environ.get("LTLSYNT")
+    if not binary:
+        print("set LTLSYNT to the ltlsynt executable", file=sys.stderr)
+        return 2
+
+    solver = None
+    cancelled = None
+    stopping = finished = False
+
+    def stop_solver():
+        nonlocal stopping
+        if solver is not None and not stopping:
+            stopping = True
+            solver.send_signal(cancelled)
+            signal.setitimer(signal.ITIMER_REAL, 0.5)
+
+    def forward(signum, frame):
+        nonlocal cancelled
+        if finished:
+            raise SystemExit(2)
+        if cancelled is None:
+            cancelled = signum
+            stop_solver()
+
+    signal.signal(signal.SIGALRM, lambda *_: solver.kill())
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, forward)
+
+    source = Path(sys.argv[2])
+    try:
+        if not source.is_file():
+            print(f"TLSF input file not found: {source}", file=sys.stderr)
+            return 2
+        with source.open("rb") as tlsf:
+            fd = tlsf.fileno()
+            env = dict(os.environ)
+            env.pop("SPOT_TLSF_PARSER", None)
+            solver = subprocess.Popen([binary, "--tlsf", f"/dev/fd/{fd}", "--realizability"],
+                                      pass_fds=(fd,), stderr=subprocess.PIPE, env=env)
+    except OSError as error:
+        print(f"ltlsynt setup failed: {error}", file=sys.stderr)
+        return 2
+
+    if cancelled is not None:
+        stop_solver()
+    # Spot reports this TLSF warning on stderr without changing its verdict.
+    marker = b"system model, but TARGET declares "
+    mixed = False
+    tail = b""
+    with solver:
+        while chunk := solver.stderr.read1(65536):
+            sys.stderr.buffer.write(chunk)
+            sys.stderr.buffer.flush()
+            if not mixed:
+                window = tail + chunk
+                mixed = marker in window
+                tail = window[-(len(marker) - 1):]
+        status = solver.wait()
+    finished = True
+    signal.setitimer(signal.ITIMER_REAL, 0)
+    if cancelled is not None or (mixed and status in (0, 1)):
+        return 2
+    if status < 0:
+        if status != -signal.SIGKILL:
+            signal.signal(-status, signal.SIG_DFL)
+        os.kill(os.getpid(), -status)
+    return status
+
+
+raise SystemExit(main())

@@ -106,6 +106,29 @@ python3 -s benchmarking/cactus-report.py \
 native TLSF or converted pairs, including ltlsynt; conversion is untimed.
 `summarize` and `export-cactus` need no solver or campaign guard.
 
+### CAV campaign fronts
+
+Use the coverage runner with `--bin benchmarking/cav/ltlsynt-T` or
+`--bin benchmarking/cav/acacia1x-T` and one output TSV per tool. Set `LTLSYNT`
+or `ACACIA1X` to the corresponding pinned backend. The legacy `subset`
+command rejects both fronts and the frozen Acacia v1 binary on launch and
+resume, including when supplied through `--binary-identity`.
+
+Add `--record-tlsf-sha256` for direct peer executables used in v1 adjudication.
+Keep the runs TSV, `<output>.memory.tsv`, `<output-stem>-transcripts/`, and
+`<output-stem>-runtime.sha256.json` together. They preserve final memory
+counters, raw stdout and stderr, and the series digest, backend hash and TLSF
+hashes. Resume checks the saved series digest. Run
+`benchmarking/cav/adjudicate-v1.py` with the v1 runs TSV and matching peer TSVs
+before reporting v1 solves.
+
+Use `--thermal-gate-mc 70000` and `--thermal-gate-max-wait S` (default 180
+seconds) for the archived thermal treatment. The runner admits a call after a
+positive coretemp `Package id 0` reading at or below 70 °C, before the solver
+clock starts. A missing or unreadable sensor or an expired wait stops collection.
+`<output>.thermal.tsv` gets one row per admitted call, including interrupted
+calls. Each retry gets its own attempt ID.
+
 ### Summaries and export
 
 The default summary covers the sorted union of observed IDs for the current label

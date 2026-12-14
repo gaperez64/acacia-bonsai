@@ -322,3 +322,31 @@ def test_raw_provenance_sidecar_and_expanded_resume_preserve_master_contract(
     assert [row["result"] for row in master.load_output(output)] == ["REALIZABLE", "SYFCO-FAIL"]
     assert resumed.coverage.load_output(output)[1]["scope_memory_peak_missing_reason"] == (
         "not executed: SyFCo conversion failed")
+
+
+@pytest.mark.parametrize("name,resume", [
+    ("acacia1x-T", False), ("v1", False), ("ltlsynt-T", False), ("ltlsynt-T", True),
+])
+def test_subset_refuses_cav_fronts_and_v1_identity(monkeypatch, tmp_path, name, resume, capsys):
+    module = load_module()
+    binary = tmp_path / name
+    binary.write_text("#!/bin/sh\necho REALIZABLE >&2\n")
+    binary.chmod(0o755)
+    options = ["--bin", str(binary)]
+    if name == "v1":
+        monkeypatch.setattr(module, "FROZEN_ACACIA1X_SHA256", module.sha256_file(binary))
+        options = ["--bin", "/bin/true", "--binary-identity", str(binary)]
+    listing, mapping, output = (tmp_path / name for name in ("list", "map", "raw.tsv"))
+    listing.write_text("case.ltl\n")
+    mapping.write_text("instance\ttlsf\ncase.ltl\tcase.tlsf\n")
+    (tmp_path / "case.tlsf").write_text("INFO {}\n")
+    monkeypatch.setattr(sys, "argv", [
+        "subset", *options, "--list", str(listing), "--tlsf-map", str(mapping),
+        "--tlsf-corpus", str(tmp_path), "--systemd-scope", "--timeout", "1",
+        "--raw-tsv", str(output), "--solver-label", "candidate", *(["--resume"] if resume else []),
+    ])
+    monkeypatch.setattr(module, "run_systemd_scope", lambda *a, **kw: pytest.fail("unexpected launch"))
+    with pytest.raises(SystemExit) as error:
+        module.subset_main()
+    assert error.value.code == 2
+    assert "require the TLSF coverage runner" in capsys.readouterr().err

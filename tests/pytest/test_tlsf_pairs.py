@@ -50,6 +50,20 @@ def test_pair_rewrites_strict_semantics_before_target_adaptation(
     assert len(commands) == (3 if adapted else 2)
 
 
+def test_pair_rejects_partial_partition_before_timing_adaptation(tmp_path):
+    source, part = tmp_path / "source.tlsf", tmp_path / "source.part"
+
+    def run(cmd, **kwargs):
+        assert cmd[0] == "syfco"
+        if "--print-semantics" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, "Moore\n", "")
+        part.write_text(".inputs i\n")
+        return subprocess.CompletedProcess(cmd, 0, "G (o <-> i)\n", "")
+
+    with pytest.raises(ValueError, match=r"partition requires one \.inputs and one \.outputs"):
+        convert_pair("syfco", source, part, 10, "Mealy", "canonicalizer", run_command=run)
+
+
 @pytest.mark.parametrize("model", ["Mealy", "Moore"])
 @pytest.mark.parametrize("strict", [False, True])
 @pytest.mark.parametrize("route", ["ltlsynt", "g5"])
@@ -87,3 +101,35 @@ def test_real_syfco_strict_formula_and_unchanged_non_strict_output(tmp_path, mod
             check=True, capture_output=True, text=True, timeout=10,
         ).stdout
         assert formula == original.rstrip() + "\n"
+
+
+@pytest.mark.parametrize("code,diagnostic,fallback", [
+    (1, '"Conversion Error": unsupported operator\nstrong next', True),
+    (1, "failed to allocate memory", False),
+    (-9, '"Conversion Error": unsupported operator', False),
+    (124, '"Conversion Error": unsupported operator', False),
+])
+def test_campaign_fallback_requires_format_rejection(
+    monkeypatch, tmp_path, code, diagnostic, fallback,
+):
+    source, part = tmp_path / "source.tlsf", tmp_path / "source.part"
+
+    def run(cmd, **kwargs):
+        if "--print-semantics" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, "Mealy\n", "")
+        if cmd[0] == "inspect":
+            assert fallback
+            return subprocess.CompletedProcess(
+                cmd, 0, b"FX o\0i\0o\0Mealy\0Mealy\0Mealy\0", b"",
+            )
+        raise subprocess.CalledProcessError(code, cmd, stderr=diagnostic)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    args = ("syfco", source, part, 10, "Mealy")
+    options = dict(fallback_inspect="inspect", require_format_rejection=True)
+    if fallback:
+        assert convert_pair(*args, **options) == ("FX o\n", "tlsf-tools", diagnostic)
+    else:
+        with pytest.raises(subprocess.CalledProcessError) as error:
+            convert_pair(*args, **options)
+        assert error.value.returncode == code

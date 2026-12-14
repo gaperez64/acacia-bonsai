@@ -1,10 +1,15 @@
 """Fake v2 files and lifecycle events; never contact the host's systemd manager."""
+from contextlib import ExitStack
 import importlib.util
 import json
+import os
 import pathlib
 import shutil
 import signal
+import subprocess
 import sys
+import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -241,17 +246,24 @@ def test_one_statistic_can_be_missing_without_erasing_another(tmp_path):
     assert result["scope_memory_events_missing_reason"]
 
 
-@pytest.mark.parametrize("timeout,exit_code,workload_code,kills,limited", [
-    (False, 0, 0, 0, False), (True, 124, -9, 0, False),
-    (False, 0, 0, 1, False), (False, 137, -9, 3, True),
-    (False, 143, -15, 0, False), (False, 143, 143, 0, False),
-    (False, 1, 1, 1, True),
+@pytest.mark.parametrize("timeout,exit_code,workload_code,kills,limited,front", [
+    (False, 0, 0, 0, False, "solver"), (True, 124, -9, 0, False, "solver"),
+    (False, 0, 0, 1, False, "solver"), (False, 137, -9, 3, True, "solver"),
+    (False, 143, -15, 0, False, "solver"), (False, 143, 143, 0, False, "solver"),
+    (False, 1, 1, 1, True, "solver"),
+    (False, 0, 0, 0, False, "ltlsynt-T"),
+    (False, 0, 0, 1, False, "acacia1x-T"),
+    (False, 0, 0, None, False, "acacia1x-T"),
+    (False, -9, 0, 0, False, "acacia1x-T"), (False, 0, 1, 0, False, "acacia1x-T"),
 ])
 def test_existing_runner_collects_before_stop_and_uses_fresh_scope(
-        monkeypatch, tmp_path, timeout, exit_code, workload_code, kills, limited):
+        monkeypatch, tmp_path, timeout, exit_code, workload_code, kills, limited, front):
     monkeypatch.setattr(benchlib, "ROOT", tmp_path)
     groups, stopped = [], []
+    capture_bytes = front == "solver"
+
     def run(cmd, cap, env, capture_filter, capture_consumer, **kwargs):
+        assert kwargs["capture_bytes"] is capture_bytes
         unit = next(arg for arg in cmd if arg.startswith("--unit="))
         assert unit not in groups
         groups.append(unit)
@@ -268,25 +280,30 @@ def test_existing_runner_collects_before_stop_and_uses_fresh_scope(
                                                    "workload_returncode": workload_code})
         if timeout:
             kwargs["timeout_handler"]()
-        else:
-            import time
-            for _ in range(100):
-                if (state / "ack").exists():
-                    break
-                time.sleep(0.01)
+            assert (state / "cancel").exists()
+        for _ in range(100):
+            if (state / "ack").exists():
+                break
+            time.sleep(0.01)
         assert (state / "ack").exists()
         shutil.rmtree(cgroup)
         return benchlib.RunResult("UNREALIZABLE\n" if exit_code == 1 else
-                                  "REALIZABLE\n" if exit_code == 0 else "", "", exit_code,
+                                  "REALIZABLE\n" if exit_code in (0, -9) else "", "", exit_code,
                                   0.1, timeout)
     monkeypatch.setattr(benchlib, "run_process_group", run)
     monkeypatch.setattr(benchlib, "_stop_user_scope", stopped.append)
     for _ in range(2):
-        result = benchlib.run_systemd_scope(["solver"], 17, "8G")
+        result = benchlib.run_systemd_scope([front], 17, "8G", capture_bytes=capture_bytes)
         assert result.memory_peak_bytes == 4096
         assert result.max_process_rss_bytes == 2048
         assert result.resource_limited == limited
-        assert result.returncode == (124 if timeout else workload_code)
+        expected = (124 if timeout else -9 if exit_code < 0 else
+                    125 if exit_code == 0 and workload_code != 0 else workload_code)
+        if front == "acacia1x-T":
+            assert result.stdout == "REALIZABLE\n"
+            expected_answer = "RESOURCE_LIMIT" if kills else "UNKNOWN" if kills is None else "ERROR"
+            assert benchlib.classify_run(result, "acacia1x", cav_front=True) == expected_answer
+        assert result.returncode == expected
         spec = importlib.util.spec_from_file_location(
             "memory_coverage", ROOT / "benchmarking/run-syntcomp26-coverage.py")
         coverage = importlib.util.module_from_spec(spec)
@@ -301,10 +318,179 @@ def test_existing_runner_collects_before_stop_and_uses_fresh_scope(
     assert len(groups) == len(stopped) == 2
 
 
+@pytest.mark.parametrize("signum,at_launch", [
+    (None, False),
+    *((signum, at_launch) for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+      for at_launch in (False, True)),
+])
+def test_scoped_interruption_and_timeout_drain_both_pipes(tmp_path, signum, at_launch):
+    script = tmp_path / "scope.py"
+    script.write_text("""\
+import os, signal, sys, time
+from pathlib import Path
+state = Path(sys.argv[1])
+Path(sys.argv[2]).touch()
+while not (state / 'cancel').exists():
+    time.sleep(.005)
+signal.setitimer(signal.ITIMER_REAL, .5)
+assert os.write(1, b'o' * (256 * 1024)) == 256 * 1024
+assert os.write(2, b'e' * (256 * 1024)) == 256 * 1024
+signal.setitimer(signal.ITIMER_REAL, 0)
+Path(sys.argv[2]).write_text('drained')
+(state / 'ready.json').write_text('{}')
+while not (state / 'ack').exists():
+    time.sleep(.005)
+""")
+    ready = tmp_path / "ready"
+    driver = f"""\
+import signal, subprocess, sys
+from pathlib import Path
+sys.path.insert(0, {str(ROOT / "benchmarking")!r})
+import benchlib
+original = benchlib.run_process_group
+popen = subprocess.Popen
+
+def start(*args, **kwargs):
+    child = popen(*args, **kwargs)
+    if {at_launch!r}:
+        signal.raise_signal({int(signum or 0)})
+    return child
+
+def run(cmd, *args, **kwargs):
+    state = cmd[cmd.index("--state") + 1]
+    result = original([sys.executable, {str(script)!r}, state, {str(ready)!r}], *args, **kwargs)
+    sys.stdout.buffer.write(result.raw_stdout)
+    sys.stderr.buffer.write(result.raw_stderr)
+    return result
+
+benchlib.run_process_group = run
+benchlib._stop_user_scope = lambda unit: None
+subprocess.Popen = start
+result = benchlib.run_systemd_scope(["acacia1x-T"], {.2 if signum is None else 20}, "8G",
+                                    scratch_root=Path({str(tmp_path)!r}), capture_bytes=True)
+assert result.timed_out and result.returncode == 124
+"""
+    with subprocess.Popen([sys.executable, "-c", driver], stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE) as process:
+        try:
+            if signum is not None and not at_launch:
+                deadline = time.monotonic() + 3
+                while not ready.exists() and process.poll() is None and time.monotonic() < deadline:
+                    time.sleep(.005)
+                assert ready.exists()
+                process.send_signal(signum)
+            stdout, stderr = process.communicate(timeout=5)
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                process.communicate(timeout=5)
+    assert process.returncode == (128 + signum if signum is not None else 0), stderr[-500:]
+    assert ready.read_text() == "drained"
+    assert (stdout, stderr) == (b"o" * (256 * 1024), b"e" * (256 * 1024))
+
+
+@pytest.mark.parametrize("capture", ["raw", "filter", "consumer"])
+def test_scoped_fallback_stops_named_scope_while_draining(monkeypatch, tmp_path, capture):
+    popen = subprocess.Popen
+    owners, stopped, consumed = [], [], []
+    stdout = "o" * (256 * 1024) + "\n"
+    stderr = "e" * (256 * 1024) + "\n"
+    release = tmp_path / "release"
+    script = """\
+import os, signal, sys, time
+from pathlib import Path
+
+def term(*_):
+    for fd, byte in ((1, b'o'), (2, b'e')):
+        os.write(fd, byte * (256 * 1024) + b'\\n')
+    sys.exit(0)
+
+signal.signal(signal.SIGTERM, term)
+release = Path(sys.argv[1])
+while not release.exists():
+    time.sleep(.005)
+try:
+    os.write(1, b'late line\\n')
+except BrokenPipeError:
+    sys.exit(0)
+sys.exit(1)
+"""
+    with ExitStack() as stack:
+        pipes = [os.pipe(), os.pipe()]
+        readers = [stack.enter_context(os.fdopen(fd, "rb", buffering=0)) for fd, _ in pipes]
+        writers = [stack.enter_context(os.fdopen(fd, "wb", buffering=0)) for _, fd in pipes]
+        holder = popen([sys.executable, "-c", script, str(release)],
+                       stdout=writers[0], stderr=writers[1], start_new_session=True)
+
+        def start(cmd, **kwargs):
+            unit = next(arg.removeprefix("--unit=") for arg in cmd if arg.startswith("--unit="))
+            owner = popen([sys.executable, "-c", "print('owner exited'); raise SystemExit(125)"],
+                          **{**kwargs, "stdout": writers[0], "stderr": writers[1]})
+            for writer in writers:
+                writer.close()
+            owner.stdout, owner.stderr = readers
+            owners.append((unit, owner))
+            return owner
+
+        def stop(unit):
+            expected, owner = owners[0]
+            assert unit == expected and owner.wait(timeout=1) == 125
+            assert holder.poll() is None and os.getsid(holder.pid) != owner.pid
+            stopped.append(unit)
+            if capture != "consumer":
+                holder.terminate()
+                assert holder.wait(timeout=1) == 0
+
+        monkeypatch.setattr(benchlib.subprocess, "Popen", start)
+        monkeypatch.setattr(benchlib, "_stop_user_scope", stop)
+        try:
+            result = benchlib.run_systemd_scope(
+                ["solver"], .1, "8G", scratch_root=tmp_path, capture_bytes=capture == "raw",
+                capture_filter=(lambda line: True) if capture == "filter" else None,
+                capture_consumer=consumed.append if capture == "consumer" else None,
+            )
+            assert result.timed_out and result.returncode == 124
+            assert stopped == [owners[0][0]]
+            assert result.seconds < 8
+            assert all(reader.closed for reader in readers)
+            if capture == "consumer":
+                release.touch()
+                assert holder.wait(timeout=1) == 0
+                assert consumed == ["owner exited\n"]
+            else:
+                assert (result.stdout, result.stderr) == ("owner exited\n" + stdout, stderr)
+                if capture == "raw":
+                    assert (result.raw_stdout, result.raw_stderr) == (result.stdout.encode(), stderr.encode())
+        finally:
+            if holder.poll() is None:
+                holder.kill()
+            holder.wait(timeout=2)
+
+
+def test_unjoined_capture_reader_vetoes_a_decisive_exit():
+    release = threading.Event()
+
+    def retain(line):
+        if line == "block\n":
+            release.wait(10)
+        return True
+
+    try:
+        result = benchlib.run_process_group(
+            [sys.executable, "-c", "import sys; print('block'); print('REALIZABLE', file=sys.stderr)"],
+            .1, capture_filter=retain, stop_scope=lambda: None,
+        )
+        assert result.stderr == "REALIZABLE\n"
+        assert result.returncode == 125 and not result.timed_out
+        assert benchlib.classify_run(result) == "ERROR"
+    finally:
+        release.set()
+
+
 def test_non_linux_reports_unsupported_without_attempting_systemd(monkeypatch):
     monkeypatch.setattr(benchlib.sys, "platform", "darwin")
     monkeypatch.setattr(benchlib, "run_process_group",
-                        lambda *args: benchlib.RunResult("", "", 0, 0.1, False))
+                        lambda *args, **kwargs: benchlib.RunResult("", "", 0, 0.1, False))
     result = benchlib.run_systemd_scope(["solver"], 1, "8G")
     assert result.memory_peak_bytes is None and result.max_process_rss_bytes is None
     assert "unsupported" in result.scope_memory_peak_missing_reason

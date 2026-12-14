@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""Exec Acacia v1 with raw output. Run adjudicate-v1.py before solve-based reporting."""
+
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+from tempfile import TemporaryFile
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from tlsf_front import convert, error_message  # noqa: E402
+from benchlib import build_pair_command, signal_process_group  # noqa: E402
+
+
+def main():
+    if len(sys.argv) != 3 or sys.argv[1] != "-T":
+        print(f"usage: {Path(sys.argv[0]).name} -T file.tlsf", file=sys.stderr)
+        return 2
+    binary = os.environ.get("ACACIA1X")
+    if not binary:
+        print("set ACACIA1X to the frozen Acacia v1 executable", file=sys.stderr)
+        return 2
+
+    launching = False
+    interrupted = None
+
+    def cancel(signum, frame):
+        nonlocal interrupted
+        if interrupted is None:
+            interrupted = signum
+            if not launching:
+                raise SystemExit(128 + signum)
+
+    def run_converter(command, *, timeout, capture_output, text=False, input=None, check=False):
+        nonlocal launching
+        process = None
+        try:
+            # Defer cancellation just until Popen gives us a child to reap.
+            launching = True
+            process = subprocess.Popen(
+                command, stdin=subprocess.PIPE if input is not None else None,
+                stdout=subprocess.PIPE if capture_output else None,
+                stderr=subprocess.PIPE if capture_output else None, text=text,
+                pass_fds=(part.fileno(),), start_new_session=True,
+            )
+            launching = False
+            if interrupted is not None:
+                raise SystemExit(128 + interrupted)
+            stdout, stderr = process.communicate(input, timeout=timeout)
+        except BaseException:
+            if process is not None and process.returncode is None:
+                signal_process_group(process.pid, signal.SIGKILL)
+                process.wait()
+            raise
+        finally:
+            launching = False
+        result = subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+        if check:
+            result.check_returncode()
+        return result
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, cancel)
+    source = Path(sys.argv[2])
+    try:
+        with TemporaryFile() as part:
+            formula, partition, _ = convert(source, Path(f"/dev/fd/{part.fileno()}"),
+                                            run_command=run_converter)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+        print(f"TLSF conversion failed for {source}: {error_message(error)}", file=sys.stderr)
+        return 2
+
+    try:
+        with TemporaryFile() as ltl:
+            ltl.write(formula.encode())
+            ltl.seek(0)
+            fd = ltl.fileno()
+            os.set_inheritable(fd, True)
+            command = build_pair_command("acacia1x", binary, f"/dev/fd/{fd}", *partition)
+            signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+            signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
+            os.execvp(binary, command)
+    except OSError as error:
+        print(f"Acacia v1 launch failed: {error}", file=sys.stderr)
+        return 2
+
+
+raise SystemExit(main())

@@ -10,6 +10,8 @@
   Preprocessing follows the selection. Moving an enabled restriction prepass to
   another arm is an error. Help and usage errors gain three lines. GNU
   `getopt_long` accepts unambiguous prefixes such as `--b`.
+- Add CAV TLSF campaign fronts for pinned Spot and Acacia v1, with resumable
+  provenance, v1 verdict adjudication and optional package-temperature gating.
 - Build Spot formulas directly from the lowered TLSF syntax tree (#497).
 - Update the tlsf-tools pin to `942e058` (#498).
 - Update Spot to `7b83019e` on `next` to fix a wrong REALIZABLE verdict
