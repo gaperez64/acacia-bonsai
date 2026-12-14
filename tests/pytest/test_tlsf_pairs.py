@@ -50,6 +50,20 @@ def test_pair_rewrites_strict_semantics_before_target_adaptation(
     assert len(commands) == (3 if adapted else 2)
 
 
+def test_pair_rejects_partial_partition_before_timing_adaptation(tmp_path):
+    source, part = tmp_path / "source.tlsf", tmp_path / "source.part"
+
+    def run(cmd, **kwargs):
+        assert cmd[0] == "syfco"
+        if "--print-semantics" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, "Moore\n", "")
+        part.write_text(".inputs i\n")
+        return subprocess.CompletedProcess(cmd, 0, "G (o <-> i)\n", "")
+
+    with pytest.raises(ValueError, match=r"partition requires one \.inputs and one \.outputs"):
+        convert_pair("syfco", source, part, 10, "Mealy", "canonicalizer", run_command=run)
+
+
 @pytest.mark.parametrize("model", ["Mealy", "Moore"])
 @pytest.mark.parametrize("strict", [False, True])
 @pytest.mark.parametrize("route", ["ltlsynt", "g5"])

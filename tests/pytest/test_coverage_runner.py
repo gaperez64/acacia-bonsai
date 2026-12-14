@@ -11,6 +11,8 @@ from dataclasses import replace
 import importlib.util
 import json
 import pathlib
+import shutil
+import signal
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -359,6 +361,29 @@ def campaign(tmp_path, request):
     ])
 
 
+@pytest.fixture
+def converters(monkeypatch, tmp_path):
+    paths = {}
+    for name in ("SYFCO", "TLSF_FRONTEND_INSPECT", "LTL_FORMULA_CANONICALIZE"):
+        path = tmp_path / name.lower()
+        path.write_text("#!/bin/sh\nexit 0\n")
+        path.chmod(0o755)
+        monkeypatch.setenv(name, str(path))
+        paths[name] = path
+    return paths
+
+
+@pytest.fixture
+def v1_checkout(tmp_path):
+    def copy(name):
+        benchmarking = tmp_path / name / "benchmarking"
+        (benchmarking / "cav").mkdir(parents=True)
+        for source in ("cav/tlsf_front.py", "tlsf_pairs.py", "benchlib.py", "cav/acacia1x-T"):
+            shutil.copy2(BENCHMARKING / source, benchmarking / source)
+        return benchmarking / "cav/acacia1x-T"
+    return copy
+
+
 @pytest.mark.parametrize("platform,collect_rusage", [("linux", True), ("darwin", False)])
 def test_collect_rusage_default(monkeypatch, platform, collect_rusage):
     monkeypatch.setattr(coverage.sys, "platform", platform)
@@ -390,6 +415,7 @@ def test_scoped_rusage_and_worker_capture(monkeypatch, campaign, tmp_path, platf
     else:
         assert cmd[:4] == ["/usr/bin/time", "-q", "-f", "ACACIA_RUSAGE %U %S %M"]
     assert options["timeout"] == 17 and options["memory_max"] == "8G"
+    assert options["capture_bytes"] is False
     assert options["env"]["ACACIA_DIAG_INSTANCE"] == "case.ltl"
     assert pathlib.Path(options["env"]["ACACIA_SPOT_CAPTURE_DIR"]).is_dir()
     with open(campaign.output) as source:
@@ -404,22 +430,207 @@ def test_scoped_rusage_and_worker_capture(monkeypatch, campaign, tmp_path, platf
     campaign.resume = True
     assert coverage.run(campaign) == 0
     assert len(calls) == 1
+    assert not pathlib.Path(campaign.output + ".thermal.tsv").exists()
 
 
-@pytest.mark.parametrize("limited,expected", [(True, "MEMOUT"), (False, "REALIZABLE")])
+def package_sensor(root):
+    hwmon = root / "class/hwmon/hwmon6"
+    hwmon.mkdir(parents=True)
+    (hwmon / "name").write_text("coretemp\n")
+    (hwmon / "temp1_label").write_text("Package id 0\n")
+    return hwmon / "temp1_input"
+
+
+def test_thermal_gate_requires_positive_wait(capsys):
+    with pytest.raises(SystemExit) as error:
+        coverage.build_parser().parse_args(["--thermal-gate-max-wait", "0"])
+    assert error.value.code == 2
+    assert "--thermal-gate-max-wait: must be a positive integer" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("route_records", [False, True])
+def test_thermal_gate_waits_outside_deadline_and_logs_each_call(monkeypatch, campaign, tmp_path, route_records):
+    sys_root = tmp_path / "sys"
+    sensor = package_sensor(sys_root)
+    sensor.write_text("71000\n")
+    counter = sys_root / "devices/system/cpu/cpu0/thermal_throttle/package_throttle_count"
+    counter.parent.mkdir(parents=True)
+    counter.write_text("4\n")
+    monkeypatch.setattr(coverage, "THERMAL_SYS_ROOT", sys_root)
+    campaign.thermal_gate_mc = 70000
+    campaign.thermal_gate_max_wait = 2
+    monkeypatch.setenv("ACACIA_OUTER_DEADLINE_MONOTONIC", "117")
+    if route_records:
+        campaign.route_records = tmp_path / "routes"
+    now = 100
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+        if now in {101, 103}:
+            sensor.write_text("70000\n")
+
+    monkeypatch.setattr(coverage, "time", SimpleNamespace(monotonic=lambda: now, sleep=sleep))
+
+    def scoped(cmd, *, timeout, env, scope_env=None, **kwargs):
+        if route_records:
+            assert float(scope_env["ACACIA_OUTER_DEADLINE_MONOTONIC"]) == now + timeout
+        else:
+            assert "ACACIA_OUTER_DEADLINE_MONOTONIC" not in env
+        if timeout == 17:
+            assert now == 101
+            sensor.write_text("72000\n")
+            counter.write_text("5\n")
+            return coverage.RunResult("", "", 124, 17, True)
+        assert now == 103
+        counter.write_text("7\n")
+        return coverage.RunResult("REALIZABLE\n", "", 0, .1, False, stdout_bytes=11)
+
+    monkeypatch.setattr(coverage, "run_systemd_scope", scoped)
+    thermal_log = pathlib.Path(campaign.output + ".thermal.tsv")
+    thermal_log.write_text("stale run\n")
+    assert coverage.run(campaign) == 0
+    campaign.resume = True
+    campaign.caps = [17, 60]
+    assert coverage.run(campaign) == 0
+    rows = read_export(thermal_log, "\t")
+    assert [row["attempt_id"] for row in read_export(pathlib.Path(campaign.output), "\t")] == [
+        row.pop("attempt_id") for row in rows]
+    assert all(row.pop("timestamp_utc").endswith("Z") for row in rows)
+    manifest = coverage.load_runtime_manifest(pathlib.Path(campaign.output))
+    assert manifest["thermal_gate"]["sensor"] == str(sensor)
+    assert [tuple(row.values()) for row in rows] == [
+        ("candidate", "0", "case.ltl", "17", "70000", "1.000", "4", "5"),
+        ("candidate", "1", "case.ltl", "60", "70000", "2.000", "5", "7"),
+    ]
+    campaign.thermal_gate_max_wait = 3
+    with pytest.raises(coverage.CoverageError, match="resume series digest"):
+        coverage.run(campaign)
+    campaign.thermal_gate_mc = None
+    with pytest.raises(coverage.CoverageError, match="resume series digest"):
+        coverage.run(campaign)
+
+
+@pytest.mark.parametrize("reading,error", [
+    (None, "sensor not found"), ("bad", "cannot read package temperature"),
+    ("0", "did not reach"), ("71000", "did not reach"),
+])
+def test_thermal_gate_refuses_to_launch(monkeypatch, campaign, tmp_path, reading, error):
+    root = tmp_path / "sys"
+    monkeypatch.setattr(coverage, "THERMAL_SYS_ROOT", root)
+    if reading is not None:
+        package_sensor(root).write_text(reading)
+    campaign.thermal_gate_mc = 70000
+    campaign.thermal_gate_max_wait = 0
+    monkeypatch.setattr(coverage, "run_systemd_scope", lambda *a, **kw: pytest.fail("unexpected launch"))
+    with pytest.raises(coverage.CoverageError, match=error):
+        coverage.run(campaign)
+    assert not pathlib.Path(campaign.output + ".thermal.tsv").exists() or not read_export(
+        pathlib.Path(campaign.output + ".thermal.tsv"), "\t")
+
+
+def test_series_end_invalidates_drift(monkeypatch, campaign, tmp_path):
+    source = tmp_path / "case.tlsf"
+    before = source.read_text()
+    campaign.record_tlsf_sha256 = True
+
+    def scoped(*args, **kwargs):
+        source.write_text(before + "// source drift\n")
+        return coverage.RunResult("REALIZABLE\n", "", 0, .1, False, stdout_bytes=11)
+
+    monkeypatch.setattr(coverage, "run_systemd_scope", scoped)
+    with pytest.raises(coverage.CoverageError, match="series digest changed"):
+        coverage.run(campaign)
+    output = pathlib.Path(campaign.output)
+    assert coverage.load_runtime_manifest(output)["matches"] is False
+    with pytest.raises(coverage.CoverageError, match="has not been verified"):
+        coverage.load_output(output)
+    source.write_text(before)
+    campaign.resume = True
+    with pytest.raises(coverage.CoverageError, match="series is invalid"):
+        coverage.run(campaign)
+
+
+def test_interrupted_thermal_attempt_is_retried(monkeypatch, campaign, tmp_path):
+    sys_root = tmp_path / "sys"
+    package_sensor(sys_root).write_text("70000")
+    monkeypatch.setattr(coverage, "THERMAL_SYS_ROOT", sys_root)
+    campaign.thermal_gate_mc = 70000
+    output = pathlib.Path(campaign.output)
+    thermal_log = pathlib.Path(campaign.output + ".thermal.tsv")
+
+    def interrupt(*args, **kwargs):
+        raise SystemExit(143)
+
+    monkeypatch.setattr(coverage, "run_systemd_scope", interrupt)
+    with pytest.raises(SystemExit, match="143"):
+        coverage.run(campaign)
+    assert not coverage.load_output(output)
+    first, = read_export(thermal_log, "\t")
+    campaign.resume = True
+    monkeypatch.setattr(coverage, "run_systemd_scope", lambda *a, **kw:
+                        coverage.RunResult("REALIZABLE\n", "", 0, .1, False, stdout_bytes=11))
+    assert coverage.run(campaign) == 0
+    earlier, retried = read_export(thermal_log, "\t")
+    row, = coverage.load_output(output)
+    assert first == earlier and earlier["attempt_id"] != retried["attempt_id"]
+    assert row["attempt_id"] == retried["attempt_id"]
+
+
+def test_resume_retries_interruption_after_memory_write(monkeypatch, campaign):
+    campaign.record_tlsf_sha256 = True
+    output = pathlib.Path(campaign.output)
+    calls = []
+
+    def scoped(*args, **kwargs):
+        unit = f"acacia-fixture-{len(calls)}.scope"
+        calls.append(unit)
+        return coverage.RunResult("REALIZABLE\n", "", 0, .1, False, stdout_bytes=11,
+                                  scope_unit=unit, scope_memory_events='{"oom":0,"oom_kill":0}',
+                                  scope_memory_events_missing_reason="")
+
+    append = coverage.append_memory_sidecar
+
+    def interrupt(path, row):
+        append(path, row)
+        signal.raise_signal(signal.SIGINT)
+
+    monkeypatch.setattr(coverage, "run_systemd_scope", scoped)
+    with monkeypatch.context() as patch:
+        patch.setattr(coverage, "append_memory_sidecar", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            coverage.run(campaign)
+    sidecar = pathlib.Path(str(output) + ".memory.tsv")
+    orphan, = read_export(sidecar, "\t")
+    assert orphan["scope_unit"] == calls[0]
+    assert coverage.load_output(output, for_resume=True) == []
+
+    campaign.resume = True
+    assert coverage.run(campaign) == 0
+    row, = coverage.load_output(output)
+    memory_row, = read_export(sidecar, "\t")
+    assert len(calls) == 2 and row["scope_unit"] == memory_row["scope_unit"] == calls[1]
+    assert row["result"] == "REALIZABLE" and not row["attempt_id"]
+
+
+@pytest.mark.parametrize("stderr,limited,expected", [
+    (b"\xff\r\n", True, "MEMOUT"),
+    (b"\xff\r\n", False, "REALIZABLE"),
+    (b"solver:/dev/fd/3:1: parse error:\r\n", False, "ERROR"),
+])
 def test_cav_rows_retain_the_reported_verdict(
-        monkeypatch, campaign, tmp_path, limited, expected):
-    front = tmp_path / "acacia1x-T"
+        monkeypatch, campaign, tmp_path, converters, v1_checkout, stderr, limited, expected):
+    front = v1_checkout("front")
     backend = pathlib.Path(campaign.bin)
-    front.write_text("#!/bin/sh\nprintf '  REALIZABLE\\r\\n'; printf '\\377\\r\\n' >&2; exit 0\n")
+    front.write_bytes(b"#!/bin/sh\nprintf '  REALIZABLE\\r\\n'; printf '%s' '" + stderr + b"' >&2; exit 0\n")
     front.chmod(0o755)
     campaign.bin = str(front)
     monkeypatch.setenv("ACACIA1X", str(backend))
     monkeypatch.setattr(coverage, "FROZEN_ACACIA1X_SHA256", coverage.sha256_file(backend))
 
     def scoped(cmd, **kwargs):
-        assert kwargs["scope_env"] == {"ACACIA1X": str(backend)}
-        result = coverage.run_process_group(cmd, 2, kwargs["env"], capture_bytes=True)
+        assert kwargs["scope_env"] == {name: str(path) for name, path in {"ACACIA1X": backend, **converters}.items()}
+        result = coverage.run_process_group(cmd, 2, kwargs["env"], capture_bytes=kwargs["capture_bytes"])
         return replace(result, resource_limited=limited)
 
     monkeypatch.setattr(coverage, "run_systemd_scope", scoped)
@@ -429,31 +640,26 @@ def test_cav_rows_retain_the_reported_verdict(
     assert (row["reported_verdict"], row["result"]) == ("REALIZABLE", expected)
     assert row["exit_code"] == "0"
     manifest = json.loads((tmp_path / "out-runtime.sha256.json").read_text())
-    assert manifest[campaign.solver_label] == {
-        "ACACIA1X": {"path": str(backend), "sha256": coverage.sha256_file(backend)},
-    }
+    assert manifest["series_digest"] == row["series_digest"]
+    assert manifest["backend_sha256"] == coverage.sha256_file(backend)
+    assert manifest["matches"] is True and not row["binary_sha256"]
     transcripts = tmp_path / "out-transcripts"
-    for stream, expected_bytes in (("stdout", b"  REALIZABLE\r\n"), ("stderr", b"\xff\r\n")):
+    for stream, expected_bytes in (("stdout", b"  REALIZABLE\r\n"), ("stderr", stderr)):
         assert (transcripts / f"{row['run_index']}.{stream}").read_bytes() == expected_bytes
         assert int(row[f"{stream}_bytes"]) == len(expected_bytes)
     campaign.resume = True
     assert coverage.run(campaign) == 0
     assert coverage.load_output(output, for_resume=True) == [row]
 
-    campaign.bin = str(backend)
+    campaign.bin = str(converters["SYFCO"])
     campaign.solver_label = "other"
-    result = coverage.RunResult("REALIZABLE\n", "", 0, 0.1, False)
-    monkeypatch.setattr(coverage, "run_systemd_scope", lambda *args, **kwargs: result)
-    assert coverage.run(campaign) == 0
-    resumed, other = coverage.load_output(output, for_resume=True)
-    assert resumed == row and other["reported_verdict"] == ""
+    with pytest.raises(coverage.CoverageError, match="resume series digest"):
+        coverage.run(campaign)
 
 
-def test_v1_reporting_requires_adjudication(monkeypatch, campaign, tmp_path, capsys):
+def test_v1_reporting_requires_adjudication(monkeypatch, campaign, tmp_path, capsys, converters):
     backend = pathlib.Path(campaign.bin)
-    front = tmp_path / "acacia1x-T"
-    front.hardlink_to(backend)
-    campaign.bin = str(front)
+    campaign.bin = str(BENCHMARKING / "cav/acacia1x-T")
     monkeypatch.setenv("ACACIA1X", str(backend))
     monkeypatch.setattr(coverage, "FROZEN_ACACIA1X_SHA256", coverage.sha256_file(backend))
     source = tmp_path / "case.tlsf"
@@ -462,8 +668,9 @@ def test_v1_reporting_requires_adjudication(monkeypatch, campaign, tmp_path, cap
 
     def scoped(_cmd, *, timeout, **_kwargs):
         calls.append(timeout)
-        return coverage.RunResult("REALIZABLE\n", "", 0, 0.1, False,
-                                  scope_memory_events='{"oom":0,"oom_kill":0}')
+        return coverage.RunResult("REALIZABLE\n", "", 0, 0.1, False, stdout_bytes=11,
+                                  scope_unit="v1.scope", scope_memory_events='{"oom":0,"oom_kill":0}',
+                                  scope_memory_events_missing_reason="")
 
     monkeypatch.setattr(coverage, "run_systemd_scope", scoped)
     assert coverage.run(campaign) == 0
@@ -475,22 +682,46 @@ def test_v1_reporting_requires_adjudication(monkeypatch, campaign, tmp_path, cap
     assert error.value.code == 2
     assert "adjudicate-v1.py" in capsys.readouterr().err
 
-    row, = read_export(runs, "\t")
-    assert row["tlsf_sha256"] == coverage.sha256_file(source)
-    peer = tmp_path / "peer.tsv"
-    coverage.atomic_write_tsv(peer, [*coverage.OUTPUT_COLUMNS, "tlsf_sha256"], [
-        {**row, "solver_label": "peer", "binary_sha256": "a" * 64},
-    ])
+    manifest = coverage.load_runtime_manifest(runs)
+    assert manifest["inputs"] == {source.name: coverage.sha256_file(source)}
+    peer_runs = []
+    for mode, command, events, expected in [
+        ("clean", "echo REALIZABLE", '{"oom":0,"oom_kill":0}', "REALIZABLE"),
+        ("stderr", "echo REALIZABLE >&2", '{"oom":0,"oom_kill":0}', "ERROR"),
+        *((text.split(":")[0], f"echo REALIZABLE; echo '{text}' >&2", '{"oom":0,"oom_kill":0}', "ERROR")
+          for text in ("parse error: failure", "CRASH", "Killed", "ERROR: solver failed")),
+        ("missing-events", "echo REALIZABLE", "", "UNKNOWN"),
+    ]:
+        peer = tmp_path / f"{mode}.tsv"
+        peer_bin = tmp_path / f"{mode}-solver"
+        peer_bin.write_text(f"#!/bin/sh\n# Independent peer: {mode}\n{command}\n")
+        peer_bin.chmod(0o755)
+        peer_args = argparse.Namespace(**vars(campaign))
+        peer_args.bin, peer_args.output, peer_args.solver_label = str(peer_bin), str(peer), mode
+        peer_args.record_tlsf_sha256 = True
+        peer_args.conflict_policy = "collect"
+
+        def peer_scope(cmd, **kwargs):
+            run = coverage.run_process_group(cmd, 2, capture_bytes=kwargs["capture_bytes"])
+            return replace(run, scope_unit="peer.scope", scope_memory_events=events,
+                           scope_memory_events_missing_reason="" if events else "missing final counters")
+
+        monkeypatch.setattr(coverage, "run_systemd_scope", peer_scope)
+        assert coverage.run(peer_args) == (3 if mode == "clean" else 0)
+        observed, = read_export(peer, "\t")
+        assert observed["result"] == expected
+        provenance = coverage.load_runtime_manifest(peer)
+        assert observed["series_digest"] == provenance["series_digest"]
+        assert provenance["backend_sha256"] == coverage.sha256_file(peer_bin)
+        peer_runs.append(([peer], expected))
     adjudicated = tmp_path / "adjudicated.tsv"
     export = tmp_path / "report.csv"
     instance_list = pathlib.Path(campaign.list)
-    for peers, failure, solved, csv_status in [
-        ([], "UNVERIFIED", "", "UNKNOWN"),
-        ([peer], "REALIZABLE", "REALIZABLE", "REALIZABLE"),
-    ]:
-        with adjudicated.open("w") as stream:
-            subprocess.run([sys.executable, BENCHMARKING / "cav/adjudicate-v1.py", runs, *peers],
-                           stdout=stream, check=True, timeout=5)
+    for peers, expected in [([], ""), *peer_runs]:
+        solved = "REALIZABLE" if expected == "REALIZABLE" else ""
+        failure, csv_status = solved or "UNVERIFIED", solved or "UNKNOWN"
+        subprocess.run([sys.executable, BENCHMARKING / "cav/adjudicate-v1.py", runs, *peers,
+                        "--output", adjudicated], check=True, timeout=5)
         assert coverage.main(["summarize", "--runs", str(adjudicated), "--output", str(summary)]) == 0
         reported, = read_export(summary, "\t")
         assert (reported["failure_kind_at_max_cap"], reported["decisive_result"]) == (failure, solved)
@@ -501,6 +732,7 @@ def test_v1_reporting_requires_adjudication(monkeypatch, campaign, tmp_path, cap
         coverage.export_cactus_csv(summary, runs, instance_list, 17, export)
     campaign.caps = [17, 60]
     campaign.resume = True
+    monkeypatch.setattr(coverage, "run_systemd_scope", scoped)
     assert coverage.run(campaign) == 0
     assert calls == [17, 60]
     assert not read_export(tmp_path / "out-conflicts.tsv", "\t")
@@ -520,15 +752,125 @@ def test_cav_spot_preflight_on_launch_and_resume(monkeypatch, campaign, tmp_path
 
     def scoped(cmd, **kwargs):
         assert kwargs["scope_env"] == {"LTLSYNT": str(backend)}
-        return coverage.RunResult("REALIZABLE\n", "", 0, 0.1, False)
+        assert kwargs["capture_bytes"] is True
+        return coverage.RunResult("REALIZABLE\n", "", 0, 0.1, False, stdout_bytes=11)
 
     monkeypatch.setattr(coverage, "run_systemd_scope", scoped)
     assert coverage.run(campaign) == 0
     row, = coverage.load_output(pathlib.Path(campaign.output))
-    assert row["tlsf_sha256"] == coverage.sha256_file(tmp_path / "case.tlsf")
+    assert row["series_digest"] == coverage.load_runtime_manifest(pathlib.Path(campaign.output))["series_digest"]
     campaign.resume = True
     backend.write_text("#!/bin/sh\nexit 0\n")
     with pytest.raises(coverage.CoverageError, match="pinned native Spot"):
+        coverage.run(campaign)
+
+
+@pytest.mark.parametrize("change", [
+    "front", "native-switch", "benchlib.py",
+    "legacy-manifest", "missing-manifest", "source", "missing-digest",
+])
+def test_cav_resume_rejects_stale_rows(monkeypatch, campaign, tmp_path, change):
+    backend = pathlib.Path(campaign.bin)
+    front = tmp_path / "ltlsynt-T"
+    front.write_text(backend.read_text())
+    front.chmod(0o755)
+    campaign.bin = str(front)
+    monkeypatch.setenv("LTLSYNT", str(backend))
+    monkeypatch.setattr(coverage, "NATIVE_LTLSYNT_SHA256", coverage.sha256_file(backend))
+    monkeypatch.setattr(coverage, "run_systemd_scope",
+                        lambda *a, **kw: coverage.RunResult("REALIZABLE\n", "", 0, .1, False, stdout_bytes=11))
+    assert coverage.run(campaign) == 0
+    output = pathlib.Path(campaign.output)
+    manifest_path = tmp_path / "out-runtime.sha256.json"
+    if change == "front":
+        front.write_text(front.read_text() + "# new script\n")
+    elif change == "native-switch":
+        campaign.bin = str(backend)
+        campaign.binary_identity = backend
+        (tmp_path / "case.tlsf").write_text("//STATUS: realizable\n// updated\n")
+    elif change.endswith(".py"):
+        hash_file = coverage.sha256_file
+        monkeypatch.setattr(coverage, "sha256_file",
+                            lambda path: "f" * 64 if path.name == change else hash_file(path))
+    elif change == "legacy-manifest":
+        manifest_path.write_text(json.dumps({campaign.solver_label: {"LTLSYNT": {}}}))
+    elif change == "missing-manifest":
+        manifest_path.unlink()
+    elif change == "source":
+        (tmp_path / "case.tlsf").write_text("//STATUS: realizable\n// updated\n")
+    else:
+        rows = read_export(output, "\t")
+        rows[0]["series_digest"] = ""
+        coverage.atomic_write_tsv(output, list(rows[0]), rows)
+    original = output.read_bytes()
+    campaign.caps = [17, 60]
+    campaign.resume = True
+    monkeypatch.setattr(coverage, "run_systemd_scope", lambda *a, **kw: pytest.fail("unexpected solver call"))
+    with pytest.raises(coverage.CoverageError, match="resume series digest"):
+        coverage.run(campaign)
+    assert output.read_bytes() == original
+
+
+@pytest.mark.parametrize("converter", [
+    "SYFCO", "TLSF_FRONTEND_INSPECT", "LTL_FORMULA_CANONICALIZE",
+])
+def test_cav_resume_rejects_changed_converter(monkeypatch, campaign, tmp_path, converters, converter):
+    backend = pathlib.Path(campaign.bin)
+    campaign.bin = str(BENCHMARKING / "cav/acacia1x-T")
+    monkeypatch.setenv("ACACIA1X", str(backend))
+    monkeypatch.setattr(coverage, "FROZEN_ACACIA1X_SHA256", coverage.sha256_file(backend))
+    monkeypatch.setattr(coverage, "run_systemd_scope",
+                        lambda *a, **kw: coverage.RunResult("REALIZABLE\n", "", 0, .1, False, stdout_bytes=11))
+    assert coverage.run(campaign) == 0
+    # A PATH lookup resolves the same executable and is safe to resume.
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=":")
+    monkeypatch.setenv(converter, converters[converter].name)
+    campaign.resume = True
+    assert coverage.run(campaign) == 0
+    converters[converter].write_text("#!/bin/sh\nexit 1\n")
+    with pytest.raises(coverage.CoverageError, match="resume series digest"):
+        coverage.run(campaign)
+
+
+@pytest.mark.parametrize("source", ["cav/tlsf_front.py", "tlsf_pairs.py", "benchlib.py"])
+def test_cav_resume_hashes_selected_checkout(monkeypatch, campaign, converters, v1_checkout, source, tmp_path):
+    backend = pathlib.Path(campaign.bin)
+    first, second = v1_checkout("first"), v1_checkout("second")
+    neighbor = tmp_path / "neighbor"
+    neighbor.mkdir()
+    monkeypatch.chdir(neighbor)
+    monkeypatch.setenv("PYTHONPATH", f"./first/benchmarking:{second.parents[1]}")
+    monkeypatch.setenv("ACACIA1X", str(backend))
+    monkeypatch.setattr(coverage, "FROZEN_ACACIA1X_SHA256", coverage.sha256_file(backend))
+    monkeypatch.delenv("LTL_FORMULA_CANONICALIZE")
+    for front in (first, second):
+        helper = front.parents[2] / "build/tests/ltl-formula-canonicalize"
+        helper.parent.mkdir(parents=True)
+        shutil.copy2(converters["LTL_FORMULA_CANONICALIZE"], helper)
+
+    def scoped(cmd, **kwargs):
+        assert cmd[0] == str(first)
+        assert "PYTHONPATH" not in kwargs["env"]
+        assert kwargs["scope_env"]["LTL_FORMULA_CANONICALIZE"] == str(
+            first.parents[2] / "build/tests/ltl-formula-canonicalize")
+        return coverage.RunResult("REALIZABLE\n", "", 0, .1, False, stdout_bytes=11)
+
+    monkeypatch.setattr(coverage, "run_systemd_scope", scoped)
+    campaign.bin = str(first)
+    assert coverage.run(campaign) == 0
+    campaign.resume = True
+    campaign.bin = str(second)
+    monkeypatch.chdir(tmp_path)
+    assert coverage.run(campaign) == 0
+    shadow = first.parents[1] / "tlsf_pairs.py"
+    shadow.write_text("raise RuntimeError('imported a different checkout')\n")
+    missing = tmp_path / "missing.tlsf"
+    direct = subprocess.run([second, "-T", missing], capture_output=True, timeout=2)
+    assert direct.returncode == 2 and b"TLSF input file not found" in direct.stderr
+    assert coverage.run(campaign) == 0
+    changed = second.parents[1] / source
+    changed.write_text(changed.read_text() + "\n# Different checkout\n")
+    with pytest.raises(coverage.CoverageError, match="resume series digest"):
         coverage.run(campaign)
 
 
@@ -543,10 +885,12 @@ def test_cav_spot_mixed_warning_preserves_failure(monkeypatch, campaign, stop, e
                        f"{stop}\n")
     campaign.bin = str(BENCHMARKING / "cav/ltlsynt-T")
     monkeypatch.setenv("LTLSYNT", str(backend))
+    monkeypatch.setenv("PYTHONPATH", "other/benchmarking")
     monkeypatch.setattr(coverage, "NATIVE_LTLSYNT_SHA256", coverage.sha256_file(backend))
 
     def scoped(cmd, **kwargs):
-        return coverage.run_process_group(cmd, 2, kwargs["env"])
+        assert "PYTHONPATH" not in kwargs["env"]
+        return coverage.run_process_group(cmd, 2, kwargs["env"], capture_bytes=kwargs["capture_bytes"])
 
     monkeypatch.setattr(coverage, "run_systemd_scope", scoped)
     assert coverage.run(campaign) == 0
@@ -555,14 +899,59 @@ def test_cav_spot_mixed_warning_preserves_failure(monkeypatch, campaign, stop, e
 
 
 def test_cav_acacia_preflight_rejects_wrong_binary(monkeypatch, campaign, tmp_path):
-    front = tmp_path / "acacia1x-T"
     backend = pathlib.Path(campaign.bin)
-    front.hardlink_to(backend)
-    campaign.bin = str(front)
+    campaign.bin = str(BENCHMARKING / "cav/acacia1x-T")
     monkeypatch.setenv("ACACIA1X", str(backend))
     with pytest.raises(coverage.CoverageError, match="ACACIA1X must be the frozen TACAS'23 build"):
         coverage.run(campaign)
     assert not pathlib.Path(campaign.output).exists()
+
+
+def test_missing_converter_only_fails_when_needed(monkeypatch, campaign, tmp_path):
+    backend = pathlib.Path(campaign.bin)
+    campaign.bin = str(BENCHMARKING / "cav/acacia1x-T")
+    monkeypatch.setenv("ACACIA1X", str(backend))
+    monkeypatch.setattr(coverage, "FROZEN_ACACIA1X_SHA256", coverage.sha256_file(backend))
+    syfco = tmp_path / "syfco"
+    syfco.write_text(rf"""#!{sys.executable}
+from pathlib import Path
+import sys
+if '--print-semantics' in sys.argv:
+    print(Path(sys.argv[-1]).read_text().strip())
+else:
+    Path(sys.argv[sys.argv.index('--part-file') + 1]).write_text('.inputs i\n.outputs o\n')
+    print('G ("o")')
+""")
+    syfco.chmod(0o755)
+    monkeypatch.setenv("SYFCO", str(syfco))
+    for converter in ("TLSF_FRONTEND_INSPECT", "LTL_FORMULA_CANONICALIZE"):
+        monkeypatch.setenv(converter, str(tmp_path / converter))
+    source = tmp_path / "case.tlsf"
+    output = pathlib.Path(campaign.output)
+    monkeypatch.setattr(coverage, "run_systemd_scope",
+                        lambda cmd, **kw: coverage.run_process_group(
+                            cmd, 2, kw["env"], capture_bytes=kw["capture_bytes"]))
+    for model, result in [("Mealy", "REALIZABLE"), ("Moore", "UNKNOWN")]:
+        source.write_text(model)
+        assert coverage.run(campaign) == 0
+        row, = coverage.load_output(output, for_resume=True)
+        assert row["result"] == result
+    assert "LTL_FORMULA_CANONICALIZE" in (tmp_path / "out-transcripts/0.stderr").read_text()
+
+
+@pytest.mark.parametrize("fields", [
+    {"binary_sha256": coverage.NATIVE_LTLSYNT_SHA256, "tlsf_sha256": ""},
+    {"tlsf_sha256": "a" * 64, "stdout_bytes": "0"},
+])
+def test_summarize_rejects_legacy_qualified_solve(saved_export, fields):
+    runs = saved_export.runs
+    coverage.atomic_write_tsv(runs, [*coverage.OUTPUT_COLUMNS, "tlsf_sha256"],
+                              [{**saved_export.raw[0], **fields}])
+    with pytest.raises(coverage.CoverageError, match="missing or invalid CAV provenance"):
+        coverage.load_output(runs)
+    with pytest.raises(SystemExit) as error:
+        coverage.main(["summarize", "--runs", str(runs)])
+    assert error.value.code == 2
 
 
 def test_resume_row_index_and_interrupted_phase_records(monkeypatch, campaign, tmp_path):
@@ -744,7 +1133,6 @@ while True:
     # The scoped timeout handler runs before the launcher is signalled.
     def stop_parent():
         os.kill(process[0].pid, signal.SIGTERM)
-        process[0].wait(timeout=.5)
     process = []
     popen = benchlib.subprocess.Popen
     def start(*args, **kwargs):

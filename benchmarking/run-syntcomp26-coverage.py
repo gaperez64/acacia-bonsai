@@ -28,6 +28,7 @@ This reads run.tsv and its conflicts sidecar, and writes run.csv plus run.raw.ts
 
 from __future__ import annotations
 import argparse
+from contextlib import ExitStack
 import csv
 import hashlib
 import importlib.util
@@ -42,6 +43,7 @@ import sys
 from benchlib import build_pair_command, campaign_scope_guard
 from benchlib import read_part, run_process_group, run_systemd_scope
 from suite_paths import load_source_map, read_tlsf_source_entries
+from tlsf_pairs import converter_commands
 import datetime
 from types import SimpleNamespace
 import tempfile
@@ -65,6 +67,10 @@ from benchlib import (
     CAV_TLSF_FRONTS,
     TOOL_EXIT_CODES,
     RunResult,
+    clean_observation,
+    load_runtime_manifest,
+    observation_matches_series,
+    runtime_manifest_path,
     verdict_from_output,
 )
 
@@ -85,7 +91,13 @@ NORMALIZED_RESULTS = {
     "SYFCO-FAIL",
 }
 ADJUDICATION_COLUMNS = {"raw_result", "adjudication_reason"}
-CAMPAIGN_COLUMNS = ("reported_verdict", "tlsf_sha256")
+CAMPAIGN_COLUMNS = ("reported_verdict", "series_digest", "attempt_id")
+LEGACY_CAMPAIGN_COLUMNS = ("tlsf_sha256", "runtime_identity")
+CLASSIFIER_FILES = ("run-syntcomp26-coverage.py", "benchlib.py", "scope_memory.py")
+THERMAL_SYS_ROOT = pathlib.Path("/sys")
+THERMAL_COLUMNS = ["timestamp_utc", "solver_label", "run_index", "attempt_id", "instance", "cap_s",
+                   "temperature_mC", "wait_s",
+                   "package_throttle_count_before", "package_throttle_count_after"]
 CACTUS_RESULT_MAP = {"MEMOUT": "RESOURCE_LIMIT", "CRASH": "ERROR", "UNVERIFIED": "UNKNOWN"}
 OUTPUT_COLUMNS = [
     "solver_label",
@@ -172,6 +184,13 @@ def nonnegative_int(value: str) -> int:
         raise argparse.ArgumentTypeError("must be a nonnegative integer") from None
     if number < 0:
         raise argparse.ArgumentTypeError("must be a nonnegative integer")
+    return number
+
+
+def positive_int(value: str) -> int:
+    number = nonnegative_int(value)
+    if number == 0:
+        raise argparse.ArgumentTypeError("must be a positive integer")
     return number
 
 
@@ -407,13 +426,42 @@ def timestamp_utc() -> str:
     )
 
 
+def requires_campaign_provenance(row):
+    return (any(row.get(field) for field in (*CAMPAIGN_COLUMNS, *LEGACY_CAMPAIGN_COLUMNS))
+            or row.get("binary_sha256", "").lower() in (NATIVE_LTLSYNT_SHA256, FROZEN_ACACIA1X_SHA256))
+
+
+def check_report_provenance(path, rows):
+    try:
+        manifest = load_runtime_manifest(path)
+    except (OSError, ValueError) as error:
+        raise CoverageError(f"{path}: {error}") from error
+    if manifest and manifest.get("matches") is not True:
+        raise CoverageError(f"{path}: series digest has not been verified")
+    for row in rows:
+        if not (manifest or requires_campaign_provenance(row)):
+            continue
+        if not observation_matches_series(row, manifest):
+            raise CoverageError(f"{path}: {row['instance']}: missing or invalid CAV provenance")
+        if manifest.get("v1") and not row.get("adjudication_reason"):
+            raise CoverageError(f"{path}: run cav/adjudicate-v1.py before reporting Acacia v1")
+        if row["result"] not in DECISIVE_RESULTS:
+            continue
+        allowed = {"confirmed"}
+        if row["result"] == "UNREALIZABLE":
+            allowed.add("uncontradicted")
+        if (not clean_observation(row, manifest) or manifest.get("v1")
+                and (row["adjudication_reason"] not in allowed or row.get("raw_result") != row["result"])):
+            raise CoverageError(f"{path}: {row['instance']}: invalid decisive CAV observation")
+
+
 def atomic_write_tsv(
     path: pathlib.Path, columns: list[str], rows: list[dict[str, str]]
 ) -> None:
     """Atomically replace a complete TSV file."""
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    omitted = {*MEMORY_COLUMNS, *CAMPAIGN_COLUMNS}.difference(columns)
+    omitted = {*MEMORY_COLUMNS, *CAMPAIGN_COLUMNS, *LEGACY_CAMPAIGN_COLUMNS}.difference(columns)
     try:
         with temporary.open("w", encoding="utf-8", newline="") as stream:
             writer = csv.DictWriter(
@@ -453,7 +501,7 @@ def load_output(
         adjudicated = ADJUDICATION_COLUMNS <= present
         if adjudicated and for_resume:
             raise CoverageError(f"{path}: resume requires raw observations")
-        ignored_columns = optional | set(CAMPAIGN_COLUMNS)
+        ignored_columns = optional | set(CAMPAIGN_COLUMNS) | set(LEGACY_CAMPAIGN_COLUMNS)
         if adjudicated:
             ignored_columns |= ADJUDICATION_COLUMNS
         header = [column for column in (reader.fieldnames or [])
@@ -529,6 +577,8 @@ def load_output(
         load_memory_sidecar(path, rows)
     except ValueError as error:
         raise CoverageError(str(error)) from error
+    if not for_resume:
+        check_report_provenance(path, rows)
     return rows
 
 
@@ -646,9 +696,9 @@ def conflict_row(
     }
 
 
-def normalize_result(run: RunResult, tool: str = "acacia") -> tuple[str, str]:
+def normalize_result(run: RunResult, tool: str = "acacia", *, cav_front: bool = False) -> tuple[str, str]:
     """Map benchlib classifications to the coverage file's exact vocabulary."""
-    result = classify_run(run, tool=tool)
+    result = classify_run(run, tool=tool, cav_front=cav_front)
     if result == "TIMEOUT":
         return "TIMEOUT", "timeout"
     if result == "RESOURCE_LIMIT":
@@ -693,7 +743,7 @@ def summary_rows(
     for field in (
         "acacia_sha", "binary_sha256", "preset", "flags", "memory_max",
         "memory_swap_max", "allowed_cpus", "cpu_quota", "collect_rusage",
-        "worker_records_dir",
+        "worker_records_dir", "series_digest",
     ):
         if len({row.get(field, "") for row in observed}) > 1:
             raise CoverageError(f"{solver_label}: mixed provenance field {field}")
@@ -782,6 +832,7 @@ def write_summary(
     rows: list[dict[str, str]],
     largest_cap: int = 0,
 ) -> pathlib.Path:
+    check_report_provenance(output, [row for row in rows if row["solver_label"] == solver_label])
     conflicts_path = output.with_name(f"{output.stem}-conflicts.tsv")
     conflicts = load_conflicts(conflicts_path) if conflicts_path.exists() else []
     summary_path = output.with_name(f"{output.stem}-summary.tsv")
@@ -998,14 +1049,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin", required=True, metavar="PATH")
     parser.add_argument("--binary-identity", type=pathlib.Path, metavar="PATH",
-                        help="underlying executable when --bin is a frozen-runtime wrapper; "
-                             "hash this path in the observation")
+                        help="underlying executable for a legacy wrapper; "
+                             "for a qualified run this must match the resolved backend")
     parser.add_argument("--solver-label", required=True, metavar="LABEL")
     parser.add_argument("--list", required=True, metavar="PATH")
     parser.add_argument("--tlsf-map", required=True, metavar="PATH")
     parser.add_argument("--tlsf-corpus", required=True, metavar="DIR")
     parser.add_argument("--record-tlsf-sha256", action="store_true",
-                        help="record TLSF hashes for Acacia v1 peer adjudication")
+                        help="record a series digest and require a clean stdout verdict "
+                             "for Acacia v1 peer adjudication")
     parser.add_argument(
         "--status-exceptions",
         type=pathlib.Path,
@@ -1025,6 +1077,10 @@ def build_parser() -> argparse.ArgumentParser:
                         help="cap total CPU for the whole solver invocation (systemd CPUQuota)")
     parser.add_argument("--memory-max", required=True, metavar="8G")
     parser.add_argument("--memory-swap-max", required=True, metavar="0")
+    parser.add_argument("--thermal-gate-mc", type=int, metavar="M",
+                        help="wait for package temperature at or below M milli-degrees Celsius")
+    parser.add_argument("--thermal-gate-max-wait", type=positive_int, default=180, metavar="S",
+                        help="maximum cooling wait in seconds, a positive integer (default: 180)")
     parser.add_argument("--output", required=True, metavar="TSV")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument(
@@ -1060,24 +1116,90 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def cav_runtime(front, identity_binary):
-    spot = front == "ltlsynt-T"
-    variable = "LTLSYNT" if spot else "ACACIA1X"
-    executable = shutil.which(os.environ.get(variable, ""))
-    if executable is None:
-        raise CoverageError(f"set {variable} to the campaign executable")
-    backend = pathlib.Path(executable).resolve()
-    if identity_binary is not None and identity_binary.resolve() != backend:
-        raise CoverageError(f"--binary-identity differs from {variable} ({backend})")
-    runtime = {variable: {"path": str(backend), "sha256": sha256_file(backend)}}
-    if spot and runtime[variable]["sha256"] != NATIVE_LTLSYNT_SHA256:
-        raise CoverageError(f"LTLSYNT must be the pinned native Spot 7b83019e build: {backend}")
-    if not spot and runtime[variable]["sha256"] != FROZEN_ACACIA1X_SHA256:
-        raise CoverageError(f"ACACIA1X must be the frozen TACAS'23 build: {backend}")
-    return runtime, runtime[variable]["sha256"]
+def series_snapshot(binary, targets, thermal):
+    commands = {}
+    backend = binary
+    here = pathlib.Path(__file__).resolve().parent
+    sources = [here / source for source in CLASSIFIER_FILES]
+    if binary.name in CAV_TLSF_FRONTS:
+        variable = "LTLSYNT" if binary.name == "ltlsynt-T" else "ACACIA1X"
+        executable = shutil.which(os.environ.get(variable, ""))
+        if executable is None:
+            raise CoverageError(f"set {variable} to the campaign executable")
+        backend = pathlib.Path(executable).resolve()
+        commands[variable] = str(backend)
+        if variable == "ACACIA1X":
+            sources.extend(binary.parents[1] / source for source in
+                           ("cav/tlsf_front.py", "tlsf_pairs.py", "benchlib.py"))
+            for name, command in converter_commands(binary.parents[2]).items():
+                if resolved := shutil.which(command):
+                    commands[name] = str(pathlib.Path(resolved).resolve())
+
+    backend_sha = sha256_file(backend)
+    inputs = {name: sha256_file(path) for name, path in sorted(set(targets.values()))}
+    try:
+        source_hashes = [sha256_file(source) for source in sources]
+    except OSError as error:
+        raise CoverageError(f"cannot hash campaign sources: {error}") from error
+    evidence = [
+        backend_sha if binary == backend else sha256_file(binary), backend_sha,
+        {name: backend_sha if path == str(backend) else sha256_file(pathlib.Path(path))
+         for name, path in commands.items()},
+        source_hashes, thermal, sorted(inputs.items()),
+    ]
+    digest = hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()
+    return dict(series_digest=digest, backend_sha256=backend_sha, inputs=inputs,
+                thermal_gate=thermal), backend, commands
+
+
+def finish_series(path, manifest, snapshot):
+    try:
+        after, _, _ = snapshot()
+        matches = after["series_digest"] == manifest["series_digest"]
+    except CoverageError:
+        matches = False
+    atomic_json(path, {**manifest, "matches": matches})
+    if not matches:
+        raise CoverageError(f"{path}: series digest changed during collection")
+
+
+def package_temperature_sensor():
+    for label in sorted((THERMAL_SYS_ROOT / "class/hwmon").glob("hwmon*/temp*_label")):
+        try:
+            if (label.parent / "name").read_text().strip() == "coretemp" and label.read_text().strip() == "Package id 0":
+                return label.with_name(label.name.replace("_label", "_input"))
+        except OSError:
+            continue
+    return None
+
+
+def read_sysfs_int(path):
+    try:
+        return int(path.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def wait_for_temperature(sensor, threshold, max_wait):
+    started = time.monotonic()
+    while True:
+        value = read_sysfs_int(sensor)
+        if value is None:
+            raise CoverageError(f"cannot read package temperature: {sensor}")
+        elapsed = time.monotonic() - started
+        if 0 < value <= threshold and elapsed <= max_wait:
+            return value, elapsed
+        if elapsed >= max_wait:
+            raise CoverageError(f"temperature did not reach a positive reading <= {threshold} mC within {max_wait} s")
+        time.sleep(min(1, max_wait - elapsed))
 
 
 def run(args: argparse.Namespace) -> int:
+    with ExitStack() as series:
+        return collect(args, series)
+
+
+def collect(args: argparse.Namespace, series: ExitStack) -> int:
     binary = pathlib.Path(args.bin).resolve()
     if not binary.is_file():
         raise CoverageError(f"binary does not exist: {binary}")
@@ -1085,12 +1207,6 @@ def run(args: argparse.Namespace) -> int:
         raise CoverageError(f"binary is not executable: {binary}")
     identity_binary = getattr(args, "binary_identity", None)
     cav_front = binary.name in CAV_TLSF_FRONTS
-    result_tool = "acacia1x" if binary.name == "acacia1x-T" else "acacia"
-    runtime_env = {}
-    if cav_front:
-        runtime, binary_sha256 = cav_runtime(binary.name, identity_binary)
-        runtime_env = {key: entry["path"] for key, entry in runtime.items()}
-
     instances = select_instances(
         read_instance_list(pathlib.Path(args.list)), args.start_after, args.limit
     )
@@ -1121,9 +1237,38 @@ def run(args: argparse.Namespace) -> int:
 
     if identity_binary is not None and not identity_binary.is_file():
         raise CoverageError(f"binary identity does not exist: {identity_binary}")
-    if not cav_front:
-        binary_sha256 = sha256_file(identity_binary or binary)
+    thermal_gate = getattr(args, "thermal_gate_mc", None)
+    thermal = None
+    if thermal_gate is not None:
+        temperature_sensor = package_temperature_sensor()
+        if temperature_sensor is None:
+            raise CoverageError("package temperature sensor not found")
+        thermal = dict(threshold_mc=thermal_gate, max_wait_s=args.thermal_gate_max_wait,
+                       sensor=str(temperature_sensor))
+    binary_sha256 = sha256_file(binary) if not cav_front else ""
+    qualified = (cav_front or thermal is not None
+                 or binary_sha256 in (FROZEN_ACACIA1X_SHA256, NATIVE_LTLSYNT_SHA256)
+                 or getattr(args, "record_tlsf_sha256", False))
+    manifest, runtime_env = {}, {}
+    if qualified:
+        def snapshot():
+            return series_snapshot(binary, targets, thermal)
+
+        manifest, backend, runtime_env = snapshot()
+        binary_sha256 = manifest["backend_sha256"]
+        if identity_binary is not None and identity_binary.resolve() != backend:
+            raise CoverageError(f"--binary-identity differs from the campaign executable ({backend})")
+        if binary.name == "ltlsynt-T" and binary_sha256 != NATIVE_LTLSYNT_SHA256:
+            raise CoverageError(f"LTLSYNT must be the pinned native Spot 7b83019e build: {backend}")
+        if binary.name == "acacia1x-T" and binary_sha256 != FROZEN_ACACIA1X_SHA256:
+            raise CoverageError(f"ACACIA1X must be the frozen TACAS'23 build: {backend}")
+    elif identity_binary is not None:
+        binary_sha256 = sha256_file(identity_binary)
+        if binary_sha256 in (FROZEN_ACACIA1X_SHA256, NATIVE_LTLSYNT_SHA256):
+            raise CoverageError("use the campaign front or the backend executable directly")
     provisional_v1 = binary_sha256 == FROZEN_ACACIA1X_SHA256
+    result_tool = "acacia1x" if provisional_v1 else "acacia"
+    series_digest = manifest.get("series_digest", "")
     acacia_sha = args.acacia_sha if args.acacia_sha is not None else git_head()
     records_root = getattr(args, "worker_records_dir", None)
     if records_root is not None:
@@ -1138,12 +1283,10 @@ def run(args: argparse.Namespace) -> int:
     output_columns = (
         OUTPUT_COLUMNS + ROUTE_COLUMNS if route_records_root is not None else OUTPUT_COLUMNS
     )
-    if cav_front:
-        output_columns = [*output_columns, "reported_verdict"]
-    if cav_front or provisional_v1 or getattr(args, "record_tlsf_sha256", False):
-        output_columns = [*output_columns, "tlsf_sha256"]
+    if qualified:
+        output_columns = [*output_columns, *CAMPAIGN_COLUMNS]
     run_metadata = {
-        "acacia_sha": acacia_sha, "binary_sha256": binary_sha256,
+        "acacia_sha": acacia_sha, "binary_sha256": "" if qualified else binary_sha256,
         "preset": args.preset, "flags": args.flags,
         "memory_max": args.memory_max, "memory_swap_max": args.memory_swap_max,
         # In the resume guard because a run continued under a different CPU
@@ -1153,45 +1296,57 @@ def run(args: argparse.Namespace) -> int:
         "worker_records_dir": str(records_root) if records_root else "",
     }
     output = pathlib.Path(args.output)
-    if cav_front:
-        runtime_manifest = output.with_name(f"{output.stem}-runtime.sha256.json")
-        manifest = (json.loads(runtime_manifest.read_text())
-                    if args.resume and output.exists() and runtime_manifest.exists() else {})
-        if manifest.get(args.solver_label, runtime) != runtime:
-            raise CoverageError("resume runtime differs from recorded campaign")
-        manifest[args.solver_label] = runtime
-    if args.resume and output.exists():
+    resuming = args.resume and output.exists()
+    manifest_path = runtime_manifest_path(output)
+    if resuming:
+        try:
+            previous = load_runtime_manifest(output)
+        except (OSError, ValueError) as error:
+            raise CoverageError(f"{output}: {error}") from error
         rows = load_output(
             output, expect_route_columns=route_records_root is not None, for_resume=True,
         )
         if rows and "provenance" in rows[0]:
             raise CoverageError(f"resume output {output} is a derived series, not a run")
+        if qualified or previous or any(map(requires_campaign_provenance, rows)):
+            if (not qualified or previous.get("matches") is False
+                    or previous.get("series_digest") != series_digest
+                    or any(row.get("series_digest") != series_digest
+                           or row["solver_label"] != args.solver_label
+                           or targets.get(row["instance"], ("",))[0] != row["tlsf_file"] for row in rows)):
+                raise CoverageError("resume series digest differs from recorded campaign or series is invalid")
+            verified = {**manifest, "matches": True}
+            if any(row["result"] in DECISIVE_RESULTS and not clean_observation(row, verified) for row in rows):
+                raise CoverageError("resume output contains an invalid decisive CAV observation")
         for row in rows:
             if row["solver_label"] == args.solver_label and any(
-                row.get(key) != value for key, value in run_metadata.items()
-            ):
+                    row.get(key) != value for key, value in run_metadata.items()):
                 raise CoverageError("resume configuration or binary differs from recorded campaign")
-        # Upgrade the older header only after validating the recorded treatment.
-        # Empty scope IDs preserve the distinction from a measured identifier.
+        # Save the original when upgrading an older header.
         with output.open(newline="") as stream:
             previous_columns = next(csv.reader(stream, delimiter="\t"))
-        output_columns = [column for column in output_columns if column not in CAMPAIGN_COLUMNS] + [
-            column for column in CAMPAIGN_COLUMNS if column in previous_columns or column in output_columns
-        ]
-        if previous_columns not in (output_columns, [
-            column for column in output_columns if column != "tlsf_sha256"
-        ]):
+        if previous_columns != output_columns:
             original = output.with_name(f"{output.stem}-legacy.tsv")
             if original.exists():
                 raise CoverageError(f"refusing to overwrite original observations {original}")
             original.write_bytes(output.read_bytes())
-        atomic_write_tsv(output, output_columns, rows)
     else:
         rows = []
-        atomic_write_tsv(output, output_columns, rows)
+    atomic_write_tsv(output, output_columns, rows)
+    if qualified:
+        manifest["v1"] = provisional_v1
+        atomic_json(manifest_path, {**manifest, "matches": None})
+        series.callback(finish_series, manifest_path, manifest, snapshot)
+    elif not resuming:
+        manifest_path.unlink(missing_ok=True)
 
-    if cav_front:
-        atomic_json(runtime_manifest, manifest)
+    if thermal is not None:
+        thermal_log = pathlib.Path(str(output) + ".thermal.tsv")
+        if not resuming or not thermal_log.exists():
+            atomic_write_tsv(thermal_log, THERMAL_COLUMNS, [])
+        throttle_counter = THERMAL_SYS_ROOT / "devices/system/cpu/cpu0/thermal_throttle/package_throttle_count"
+
+    if qualified:
         transcripts = output.with_name(f"{output.stem}-transcripts")
         transcripts.mkdir(exist_ok=True)
 
@@ -1219,6 +1374,7 @@ def run(args: argparse.Namespace) -> int:
         }
         collected_conflict_keys = {key for key in conflict_keys if key[0] == args.solver_label}
         if not provisional_v1 and collected_conflict_keys and args.conflict_policy == "stop":
+            series.close()
             write_summary(output, args.solver_label, None, rows, max(args.caps))
             print(f"unresolved verdict conflicts: {conflicts_path}", file=sys.stderr)
             return 1
@@ -1231,6 +1387,7 @@ def run(args: argparse.Namespace) -> int:
             key = (row["solver_label"], row["instance"], int(row["cap_s"]))
             if key not in conflict_keys:
                 append_tsv_row(conflicts_path, CONFLICT_COLUMNS, conflict)
+            series.close()
             write_summary(output, args.solver_label, None, rows, max(args.caps))
             print(
                 "verdict conflict: "
@@ -1279,13 +1436,15 @@ def run(args: argparse.Namespace) -> int:
                 if completed_key in completed_keys:
                     continue
                 tlsf_file, tlsf_path = targets[instance]
-                tlsf_sha256 = sha256_file(tlsf_path) if "tlsf_sha256" in output_columns else ""
                 cmd = [str(binary), *flags, "-T", str(tlsf_path)]
                 # Linux collects wait4 counters in the lifecycle owner, so
                 # its child PID is the solver rather than a time wrapper.
                 if getattr(args, "collect_rusage", False) and sys.platform != "linux":
                     cmd = ["/usr/bin/time", "-q", "-f", "ACACIA_RUSAGE %U %S %M", *cmd]
-                run_env = dict(os.environ, **runtime_env) if runtime_env else None
+                run_env = None
+                if cav_front:
+                    run_env = dict(os.environ, **runtime_env)
+                    run_env.pop("PYTHONPATH", None)
                 child_env_overrides = dict(runtime_env)
                 if records_root is not None:
                     safe_label = re.sub(r"[^A-Za-z0-9_.-]", "_", args.solver_label)
@@ -1309,30 +1468,30 @@ def run(args: argparse.Namespace) -> int:
                                    ACACIA_PHASE_RECORDS=str(directory))
                     child_env_overrides["ACACIA_PHASE_RECORDS"] = str(directory)
                 route_path = None
-                if route_records_root is None:
-                    # Keep the historical launch call exactly unchanged when
-                    # route attribution is disabled.
-                    solver_run = run_systemd_scope(
-                        cmd,
-                        timeout=cap,
-                        memory_max=args.memory_max,
-                        memory_swap_max=args.memory_swap_max,
-                        allowed_cpus=args.allowed_cpus,
-                        cpu_quota=args.cpu_quota,
-                        unit_prefix="acacia-syntcomp26-coverage",
-                        env=run_env,
-                        **({"scope_env": child_env_overrides}
-                           if runtime_env or phase_records_root is not None else {}),
-                    )
-                else:
+                if route_records_root is not None:
                     safe_label = re.sub(r"[^A-Za-z0-9_.-]", "_", args.solver_label)
                     safe_instance = re.sub(r"[^A-Za-z0-9_.-]", "_", instance)
                     route_directory = route_records_root / safe_label / str(cap)
                     route_directory.mkdir(parents=True, exist_ok=True)
                     route_path = route_directory / f"{safe_instance}.{uuid.uuid4().hex}.json"
-                    # This is deliberately the last clock read before launch:
-                    # directory creation and command assembly are charged, but
-                    # systemd-run startup cannot escape the absolute deadline.
+                thermal_row = None
+                attempt_id = ""
+                if thermal_gate is not None:
+                    temperature, elapsed = wait_for_temperature(
+                        temperature_sensor, thermal_gate, args.thermal_gate_max_wait,
+                    )
+                    attempt_id = uuid.uuid4().hex
+                    run_env = dict(os.environ if run_env is None else run_env)
+                    run_env.pop("ACACIA_OUTER_DEADLINE_MONOTONIC", None)
+                    thermal_row = {
+                        "timestamp_utc": timestamp_utc(), "solver_label": args.solver_label,
+                        "run_index": str(run_index), "attempt_id": attempt_id,
+                        "instance": instance, "cap_s": str(cap),
+                        "temperature_mC": temperature, "wait_s": f"{elapsed:.3f}",
+                        "package_throttle_count_before": read_sysfs_int(throttle_counter),
+                    }
+                if route_path is not None:
+                    # The absolute solver deadline starts after thermal waiting.
                     outer_deadline = time.monotonic() + cap
                     child_env_overrides.update({
                         "ACACIA_OUTER_DEADLINE_MONOTONIC": repr(outer_deadline),
@@ -1340,6 +1499,7 @@ def run(args: argparse.Namespace) -> int:
                     })
                     run_env = dict(os.environ if run_env is None else run_env)
                     run_env.update(child_env_overrides)
+                try:
                     solver_run = run_systemd_scope(
                         cmd,
                         timeout=cap,
@@ -1349,9 +1509,15 @@ def run(args: argparse.Namespace) -> int:
                         cpu_quota=args.cpu_quota,
                         unit_prefix="acacia-syntcomp26-coverage",
                         env=run_env,
-                        scope_env=child_env_overrides,
+                        capture_bytes=qualified,
+                        **({"scope_env": child_env_overrides}
+                           if runtime_env or phase_records_root is not None or route_path is not None else {}),
                     )
-                result, resource_reason = normalize_result(solver_run, result_tool)
+                finally:
+                    if thermal_row is not None:
+                        thermal_row["package_throttle_count_after"] = read_sysfs_int(throttle_counter)
+                        append_tsv_row(thermal_log, THERMAL_COLUMNS, thermal_row)
+                result, resource_reason = normalize_result(solver_run, result_tool, cav_front=qualified)
                 if cav_front and result == "ERROR" and solver_run.returncode == 2:
                     result = "UNKNOWN"
                 cpu_seconds = (solver_run.cpu_seconds
@@ -1372,11 +1538,7 @@ def run(args: argparse.Namespace) -> int:
                     "stdout_bytes": str(solver_run.stdout_bytes),
                     "stderr_bytes": str(solver_run.stderr_bytes),
                     "run_index": str(run_index),
-                    "acacia_sha": acacia_sha,
-                    "binary_sha256": binary_sha256,
-                    "preset": args.preset,
                     "timestamp_utc": timestamp_utc(),
-                    "flags": args.flags,
                     "cpu_seconds": (format(float(usage[1]) + float(usage[2]), ".6f") if usage else
                                     format(cpu_seconds, ".6f") if cpu_seconds is not None else ""),
                     "max_process_rss_bytes": str(int(usage[3]) * 1024) if usage else "",
@@ -1392,18 +1554,17 @@ def run(args: argparse.Namespace) -> int:
                                max_process_rss_missing_reason="")
                 if route_path is not None:
                     row.update(route_record_fields(route_path))
-                if "reported_verdict" in output_columns:
-                    reported = verdict_from_output(solver_run.stdout) if cav_front else None
-                    row["reported_verdict"] = reported or ""
-                if "tlsf_sha256" in output_columns:
-                    row["tlsf_sha256"] = tlsf_sha256
-                if cav_front and solver_run.raw_stdout is not None and solver_run.raw_stderr is not None:
-                    (transcripts / f"{run_index}.stdout").write_bytes(solver_run.raw_stdout)
-                    (transcripts / f"{run_index}.stderr").write_bytes(solver_run.raw_stderr)
+                if qualified:
+                    row.update(reported_verdict=verdict_from_output(solver_run.stdout) or "",
+                               series_digest=series_digest, attempt_id=attempt_id)
+                    if solver_run.raw_stdout is not None and solver_run.raw_stderr is not None:
+                        (transcripts / f"{run_index}.stdout").write_bytes(solver_run.raw_stdout)
+                        (transcripts / f"{run_index}.stderr").write_bytes(solver_run.raw_stderr)
+                # A published run must already have its memory evidence.
+                append_memory_sidecar(output, row)
                 writer.writerow({column: row[column] for column in output_columns})
                 stream.flush()
                 os.fsync(stream.fileno())
-                append_memory_sidecar(output, row)
                 rows.append(row)
                 completed_keys.add(completed_key)
                 if not provisional_v1 and result in DECISIVE_RESULTS:
@@ -1422,6 +1583,7 @@ def run(args: argparse.Namespace) -> int:
                 conflict = conflict_row(row, expectations, rows)
                 if conflict is not None and args.conflict_policy == "stop":
                     append_tsv_row(conflicts_path, CONFLICT_COLUMNS, conflict)
+                    series.close()
                     write_summary(output, args.solver_label, None, rows, max(args.caps))
                     print(
                         "verdict conflict: "
@@ -1437,6 +1599,7 @@ def run(args: argparse.Namespace) -> int:
                         append_tsv_row(conflicts_path, CONFLICT_COLUMNS, conflict)
                         conflict_keys.add(key)
 
+    series.close()
     print(f"wrote {output}")
     if provisional_v1:
         print("run cav/adjudicate-v1.py before reporting Acacia v1")
@@ -1650,7 +1813,7 @@ class subset_RawObservations:
         }
         self.tool = tool
         if resume and self.path.exists():
-            rows = self.coverage.load_output(self.path)
+            rows = self.coverage.load_output(self.path, for_resume=True)
             for row in rows:
                 if row["solver_label"] == label and any(
                         row[key] != self.identity[key] for key in self.IDENTITY):
@@ -1788,6 +1951,11 @@ def subset_main():
     p.add_argument("--semantics-map", metavar="PATH",
                    help="with pre-converted ltlsynt pairs: frozen instance to Mealy/Moore map")
     args = p.parse_args()
+    for command in filter(None, (args.bin, args.binary_identity)):
+        binary = pathlib.Path(shutil.which(command) or command).resolve()
+        if (binary.name in CAV_TLSF_FRONTS
+                or binary.is_file() and sha256_file(binary) == FROZEN_ACACIA1X_SHA256):
+            p.error("the CAV TLSF fronts and frozen Acacia v1 identity require the TLSF coverage runner")
     if args.systemd_scope and args.runner_prefix:
         p.error("--systemd-scope and --runner-prefix are mutually exclusive")
     if args.raw_tsv and (not args.systemd_scope or not args.solver_label

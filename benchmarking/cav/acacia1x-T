@@ -9,10 +9,10 @@ import sys
 from tempfile import TemporaryFile
 
 sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from tlsf_front import convert, error_message  # noqa: E402
-from benchlib import build_pair_command  # noqa: E402
-from solver_runtime import signal_process_group  # noqa: E402
+from benchlib import build_pair_command, signal_process_group  # noqa: E402
 
 
 def main():

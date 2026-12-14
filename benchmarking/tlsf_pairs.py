@@ -1,10 +1,19 @@
 """SyFCo pairs with an explicit, already-Mealy native fallback."""
 from __future__ import annotations
 
-import pathlib
+import os
 import subprocess
 
 from benchlib import read_part
+
+
+def converter_commands(root):
+    build_tests = root / "build/tests"
+    return {
+        "SYFCO": os.environ.get("SYFCO", "syfco"),
+        "TLSF_FRONTEND_INSPECT": os.environ.get("TLSF_FRONTEND_INSPECT", build_tests / "tlsf-frontend-inspect"),
+        "LTL_FORMULA_CANONICALIZE": os.environ.get("LTL_FORMULA_CANONICALIZE", build_tests / "ltl-formula-canonicalize"),
+    }
 
 
 def native_inspect(executable, source, timeout, *, run_command=None):
@@ -81,7 +90,7 @@ def convert_pair(syfco, source, part, timeout, target=None, canonicalizer=None,
     if target and model != target:
         if canonicalizer is None:
             raise ValueError("target adaptation requires --canonicalizer")
-        inputs, outputs = read_part(pathlib.Path(part))
+        inputs, outputs = read_part(part, strict=True)
         formula = run([str(canonicalizer), "--delay-aps",
                        inputs if model == "Moore" else outputs], input=formula)
     return formula.rstrip() + "\n", "syfco", ""

@@ -13,6 +13,8 @@ import pytest
 
 CAV = Path(__file__).resolve().parents[2] / "benchmarking/cav"
 TOOLS = {"ltlsynt": "LTLSYNT", "acacia1x": "ACACIA1X"}
+sys.path.insert(0, str(CAV.parent))
+from benchlib import RunResult, SOLVED, classify_run  # noqa: E402
 
 
 def executable(path, body):
@@ -21,7 +23,7 @@ def executable(path, body):
     return str(path)
 
 
-def converter(tmp_path, partition=".inputs i\n.outputs o\n", extra=""):
+def converter(tmp_path, partition=".inputs i\n.outputs o\n", extra="", *, formula='G ("i")'):
     return executable(tmp_path / "syfco", f"""
 from pathlib import Path
 import sys
@@ -30,7 +32,7 @@ if '--print-semantics' in sys.argv:
     sys.exit(0)
 Path(sys.argv[sys.argv.index('--part-file') + 1]).write_text({partition!r})
 {extra}
-print('G ("i")')
+print({formula!r})
 """)
 
 
@@ -44,16 +46,21 @@ def invoke(tool, solver, source, **env):
 
 
 @pytest.mark.parametrize("tool", TOOLS)
-@pytest.mark.parametrize("stdout,stderr,code", [
-    (b"REALIZABLE\r\n", b"diagnostic\xff\r\n", 0),
-    (b"UNREALIZABLE", b"", 1),
-    (b"", b"parse error\n", 2),
-    (b"", b"UNKNOWN\n", 3),
-    (b"UNREALIZABLE\n", b"", 124),
-    (b"REALIZABLE\n", b"", -signal.SIGKILL),
-    (b"REALIZABLE\nUNKNOWN\n", b"  UNKNOWN\n", 0),
+@pytest.mark.parametrize("stdout,stderr,code,decisive", [
+    (b"REALIZABLE\r\n", b"diagnostic\xff\r\n", 0, True),
+    (b"UNREALIZABLE", b"", 1, True),
+    (b"", b"parse error\n", 2, False),
+    (b"", b"UNKNOWN\n", 3, False),
+    (b"UNREALIZABLE\n", b"", 124, False),
+    (b"REALIZABLE\n", b"", -signal.SIGKILL, False),
+    (b"REALIZABLE\nUNKNOWN\n", b"  UNKNOWN\n", 0, False),
+    (b"REALIZABLE\n", b"  UNKNOWN\n", 0, False),
+    (b"REALIZABLE\n", b"  TIMEOUT\n", 0, False),
+    (b"", b"UNREALIZABLE\n", 1, False),
+    (b"REALIZABLE\n", b"solver:/dev/fd/3:1: parse error:\n>>> G (req')\n", 0, False),
+    (b"REALIZABLE\n", b"UNREALIZABLE\n", 0, False),
 ])
-def test_front_preserves_solver_exit_and_streams(tmp_path, tool, stdout, stderr, code):
+def test_front_preserves_solver_exit_and_streams(tmp_path, tool, stdout, stderr, code, decisive):
     source = tmp_path / "fixture.tlsf"
     source.touch()
     solver = executable(tmp_path / "solver", f"""
@@ -67,6 +74,8 @@ sys.exit({code})
 """)
     run = invoke(tool, solver, source, SYFCO=converter(tmp_path))
     assert (run.returncode, run.stdout, run.stderr) == (code, stdout, stderr)
+    observation = RunResult(stdout.decode(errors="replace"), stderr.decode(errors="replace"), code, 0, False)
+    assert (classify_run(observation, tool, cav_front=True) in SOLVED) == decisive
 
 
 def test_ltlsynt_equals_filename_and_missing_override(tmp_path, monkeypatch):
@@ -166,13 +175,34 @@ sys.exit(1)
     assert not list(scratch.iterdir())
 
 
-@pytest.mark.parametrize("partition", [".inputs req i req\n.outputs o\n", ".inputs req\n.outputs req\n"])
-def test_acacia_rejects_signal_collisions(tmp_path, partition):
+@pytest.mark.parametrize("partition,reason", [
+    (".inputs i\n", b"partition requires one .inputs and one .outputs"),
+    (".inputs i\n.outputsExtra o\n", b"invalid partition declaration"),
+    (".inputs i\n.outputs\n.outputs o\n", b"invalid partition declaration"),
+    (".inputs req i req\n.outputs o\n", b"duplicate signal names"),
+    (".inputs req\n.outputs req\n", b"duplicate signal names"),
+])
+def test_acacia_rejects_invalid_partition_before_solver_launch(tmp_path, partition, reason):
     source = tmp_path / "review.tlsf"
     source.touch()
-    run = invoke("acacia1x", "/must-not-run", source, SYFCO=converter(tmp_path, partition))
+    solver = executable(tmp_path / "solver", "print('UNREALIZABLE')\nraise SystemExit(1)")
+    syfco = converter(tmp_path, partition, formula='G ("o" <-> "i")')
+    run = invoke("acacia1x", solver, source, SYFCO=syfco)
     assert run.returncode == 2 and not run.stdout
-    assert b"duplicate signal names in converted partition" in run.stderr
+    assert b"TLSF conversion failed" in run.stderr and reason in run.stderr
+
+
+def test_acacia_accepts_explicitly_empty_partition_lists(tmp_path):
+    source = tmp_path / "review.tlsf"
+    source.touch()
+    solver = executable(tmp_path / "solver", """
+import sys
+assert sys.argv[5:] == ['--ins', '', '--outs', '']
+print('REALIZABLE')
+""")
+    syfco = converter(tmp_path, ".inputs\n.outputs\n", formula="true")
+    run = invoke("acacia1x", solver, source, SYFCO=syfco)
+    assert (run.returncode, run.stdout, run.stderr) == (0, b"REALIZABLE\n", b"")
 
 
 def test_acacia_conversion_failure_exits_before_solver(tmp_path):

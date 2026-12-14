@@ -13,8 +13,6 @@ import threading
 import time
 from collections import Counter
 
-from benchlib import current_cgroup, read_memory_events
-
 MEMORY_COLUMNS = ["scope_memory_peak_source", "scope_memory_peak_missing_reason",
                   "scope_memory_events", "scope_memory_events_source", "scope_memory_events_missing_reason",
                   "memory_cgroup", "memory_oom_group", "max_process_rss_source", "max_process_rss_missing_reason"]
@@ -23,8 +21,47 @@ MEMORY_KEYS = ["solver_label", "instance", "cap_s", "run_index", "binary_sha256"
 # Global teardown allowance: 500 ms covers worker reaping and the writer
 # (110 ms maximum flush/reap), without extending the acceptance deadline.
 CLEANUP_GRACE_SECONDS = 0.5
+OOM_COUNTERS = ("oom", "oom_kill", "oom_group_kill")
 RSS_SOURCE = "Linux wait4.ru_maxrss (maximum reaped process; not scope peak)"
 TIME_RSS_SOURCE = "/usr/bin/time.ru_maxrss (not scope peak)"
+
+
+def current_cgroup(root=pathlib.Path("/sys/fs/cgroup"), proc=pathlib.Path("/proc/self/cgroup")):
+    for line in proc.read_text().splitlines():
+        if line.startswith("0::/"):
+            return root / line[4:]
+    raise RuntimeError("cgroup v2 membership unavailable")
+
+
+def read_memory_events(cgroup):
+    events = {}
+    for line in (cgroup / "memory.events").read_text().splitlines():
+        key, value = line.split()
+        count = int(value)
+        if count < 0 or key in events:
+            raise ValueError("negative or duplicate memory.events counter")
+        events[key] = count
+    if not {"oom", "oom_kill"} <= events.keys():
+        raise ValueError("incomplete memory.events")
+    return events
+
+
+def recorded_memory_events(text):
+    try:
+        events = json.loads(text or "null")
+    except ValueError:
+        return {}
+    return events if isinstance(events, dict) else {}
+
+
+def positive_oom(events):
+    return any(type(events.get(key)) is int and events[key] > 0 for key in OOM_COUNTERS)
+
+
+def clean_memory_events(events):
+    return ({"oom", "oom_kill"} <= events.keys()
+            and all(type(value) is int and value >= 0 for value in events.values())
+            and not positive_oom(events))
 
 
 def memory_sidecar(path):

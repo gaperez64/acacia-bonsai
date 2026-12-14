@@ -7,9 +7,11 @@ import datetime as dt
 import pathlib
 import statistics
 import importlib.util
+import io
 import json
 import os
 import re
+import selectors
 import signal
 import subprocess
 import sys
@@ -22,16 +24,22 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import Callable
 
-from solver_runtime import (
-    TOOL_EXIT_CODES as TOOL_EXIT_CODES,
-    VERDICT_RE as VERDICT_RE,
-    _terminate_process_group,
-    current_cgroup as current_cgroup,
-    read_memory_events as read_memory_events,
-    verdict_from_output as verdict_from_output,
-)
-
+VERDICT_RE = re.compile(r"(?:^[ \t]*|\]\s)(UNREALIZABLE|REALIZABLE)\s*$", re.MULTILINE)
+TOOL_EXIT_CODES = {
+    "acacia": {"REALIZABLE": 0, "UNREALIZABLE": 1, "UNKNOWN": 2},
+    # Acacia v1 reports UNKNOWN as 3, not 2.
+    "acacia1x": {"REALIZABLE": 0, "UNREALIZABLE": 1, "UNKNOWN": 3},
+    "ltlsynt": {"REALIZABLE": 0, "UNREALIZABLE": 1, "UNKNOWN": 2},
+}
 CAV_TLSF_FRONTS = frozenset({"acacia1x-T", "ltlsynt-T"})
+CAV_FAILURE_RE = re.compile(
+    r"^[ \t]*(?:\[[^\]\r\n]+\][ \t]*)?"
+    r"(?:(?:UNKNOWN|TIMEOUT|MEMOUT|RESOURCE_LIMIT|CRASH|Killed|ERROR)[ \t\r]*$|ERROR:)"
+    r"|\bparse error:|^[ \t]*(?:syntax error[, :]|invalid TLSF parameter assignment:"
+    r"|TLSF conversion failed |ltlsynt setup failed:|Acacia v1 launch failed:)"
+    r"|system model, but TARGET declares ",
+    re.MULTILINE | re.IGNORECASE,
+)
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
@@ -415,15 +423,26 @@ def campaign_scope_guard(name: str):
                 os.environ[CAMPAIGN_SCOPE_GUARD_ENV] = previous
 
 
-def filter_stream(stream, predicate: Callable[[str], bool]) -> tuple[list[str], int]:
-    """Drain a text stream, retaining selected lines and counting raw size."""
-    retained: list[str] = []
-    raw_size = 0
-    for line in stream:
-        raw_size += len(line)
-        if predicate(line):
-            retained.append(line)
-    return retained, raw_size
+def signal_process_group(pid: int, sig: int) -> bool:
+    try:
+        os.killpg(pid, sig)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def _terminate_process_group(proc: subprocess.Popen, grace: float = 2.0) -> None:
+    """Terminate a still-running process group, escalating after a short grace period."""
+    if not signal_process_group(proc.pid, signal.SIGTERM):
+        return
+    deadline = time.monotonic() + grace
+    while time.monotonic() < deadline:
+        proc.poll()
+        if not signal_process_group(proc.pid, 0):
+            return
+        time.sleep(0.05)
+    if signal_process_group(proc.pid, signal.SIGKILL) and proc.poll() is None:
+        proc.wait()
 
 
 def run_process_group(
@@ -435,8 +454,10 @@ def run_process_group(
     timeout_handler: Callable[[], None] | None = None,
     *,
     capture_bytes: bool = False,
+    pending_signal: Callable[[], int | None] | None = None,
+    stop_scope: Callable[[], None] | None = None,
 ) -> RunResult:
-    """Run cmd in a new process group and kill the whole group on timeout."""
+    """Run cmd in a new process group. A timeout handler starts cleanup and returns."""
     started = time.monotonic()
     unfiltered = capture_filter is None and capture_consumer is None
     capture_bytes = capture_bytes and unfiltered
@@ -444,102 +465,121 @@ def run_process_group(
         cmd,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=not capture_bytes,
+        bufsize=0,
         env=env,
         start_new_session=True,
     )
-    try:
-        timed_out = False
-        raw_stdout = raw_stderr = None
-        if unfiltered:
-            try:
-                stdout, stderr = proc.communicate(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                timed_out = True
-                if timeout_handler is not None:
-                    timeout_handler()
-                try:
-                    os.killpg(proc.pid, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
-                try:
-                    stdout, stderr = proc.communicate(timeout=2)
-                except subprocess.TimeoutExpired:
-                    try:
-                        os.killpg(proc.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                    stdout, stderr = proc.communicate()
-            if capture_bytes:
-                raw_stdout, raw_stderr = stdout, stderr
-                stdout_bytes, stderr_bytes = len(raw_stdout), len(raw_stderr)
-                stdout = raw_stdout.decode("utf-8", errors="replace")
-                stderr = raw_stderr.decode("utf-8", errors="replace")
-            else:
-                stdout_bytes, stderr_bytes = len(stdout.encode()), len(stderr.encode())
-        else:
-            retained_lines: list[list[str]] = [[], []]
-            raw_sizes = [0, 0]
-            consumer_lock = threading.Lock()
 
-            def drain(stream, index: int) -> None:
-                if capture_consumer is None:
-                    assert capture_filter is not None
-                    retained_lines[index], raw_sizes[index] = filter_stream(stream, capture_filter)
+    stop_reading = threading.Event()
+    consumer_lock = threading.Lock()
+    captured = [None, None]
+
+    def drain(pipe, index):
+        with pipe, selectors.DefaultSelector() as selector:
+            selector.register(pipe, selectors.EVENT_READ)
+
+            class CapturePipe(io.RawIOBase):
+                def readable(self):
+                    return True
+
+                def readinto(self, buffer):
+                    # Check for cutoff even when a surviving process holds the pipe open.
+                    while not stop_reading.is_set():
+                        if selector.select(0.1):
+                            return pipe.readinto(buffer)
+                    return 0
+
+            buffer = io.BufferedReader(CapturePipe())
+            with (buffer if capture_bytes else io.TextIOWrapper(buffer)) as stream:
+                if unfiltered:
+                    output = stream.read()
+                    captured[index] = output, len(output if capture_bytes else output.encode())
                     return
+                retained = []
+                size = 0
                 for line in stream:
-                    raw_sizes[index] += len(line)
-                    with consumer_lock:
-                        capture_consumer(line)
+                    if stop_reading.is_set():
+                        break
+                    size += len(line)
+                    if capture_consumer is not None:
+                        with consumer_lock:
+                            if not stop_reading.is_set():
+                                capture_consumer(line)
+                    elif capture_filter(line):
+                        retained.append(line)
+                captured[index] = "".join(retained), size
 
-            assert proc.stdout is not None and proc.stderr is not None
-            readers = [
-                threading.Thread(target=drain, args=(proc.stdout, 0), daemon=True),
-                threading.Thread(target=drain, args=(proc.stderr, 1), daemon=True),
-            ]
-            for reader in readers:
-                reader.start()
-            try:
-                proc.wait(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                timed_out = True
-                if timeout_handler is not None:
-                    timeout_handler()
-                try:
-                    os.killpg(proc.pid, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
-                try:
-                    proc.wait(timeout=2)
-                except subprocess.TimeoutExpired:
-                    try:
-                        os.killpg(proc.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                    proc.wait()
-            for reader in readers:
-                reader.join()
-            stdout = "".join(retained_lines[0])
-            stderr = "".join(retained_lines[1])
-            stdout_bytes, stderr_bytes = raw_sizes
-        seconds = time.monotonic() - started
-        result = RunResult(
-            stdout,
-            stderr,
-            124 if timed_out else proc.returncode,
-            seconds,
-            timed_out,
-            stdout_bytes,
-            stderr_bytes,
-            raw_stdout=raw_stdout,
-            raw_stderr=raw_stderr,
-        )
-        return result
+    readers = []
+
+    def join_readers(deadline):
+        for reader in readers:
+            reader.join(max(0, deadline - time.monotonic()))
+        return not any(reader.is_alive() for reader in readers)
+
+    def wait(interval):
+        deadline = time.monotonic() + interval
+        if not join_readers(deadline):
+            return False
+        try:
+            proc.wait(timeout=max(0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            return False
+        return True
+
+    timed_out = drained = False
+    try:
+        for index, pipe in enumerate((proc.stdout, proc.stderr)):
+            reader = threading.Thread(target=drain, args=(pipe, index), daemon=True)
+            reader.start()
+            readers.append(reader)
+        deadline = time.monotonic() + timeout
+        # A scoped signal records intent until the launcher and readers are ready.
+        while pending_signal is None or pending_signal() is None:
+            remaining = max(0, deadline - time.monotonic())
+            interval = remaining if pending_signal is None else min(remaining, 0.1)
+            drained = wait(interval)
+            if drained or interval == remaining:
+                break
+        if not drained:
+            timed_out = pending_signal is None or pending_signal() is None
+            if timeout_handler is not None:
+                timeout_handler()
+                drained = wait(3)
+            if not drained:
+                if stop_scope is not None:
+                    # Both readers stay active while the manager stops the scope.
+                    stop_scope()
+                    wait(2)
+                else:
+                    signal_process_group(proc.pid, signal.SIGTERM)
+                    if not wait(2):
+                        signal_process_group(proc.pid, signal.SIGKILL)
+                        wait(2)
     finally:
+        stop_reading.set()
+        joined = join_readers(time.monotonic() + 1)
+        seconds = time.monotonic() - started
         # A successful group leader may still have forked descendants.  Probe
         # the process group even after normal completion so the driver never
         # leaves those children behind.
         _terminate_process_group(proc)
+
+    failed = not joined or None in captured
+    returncode = proc.returncode
+    if failed or returncode is None:
+        returncode = 125
+    timed_out = timed_out and not failed
+    empty = (b"" if capture_bytes else "", 0)
+    (stdout, stdout_bytes), (stderr, stderr_bytes) = (value or empty for value in captured)
+    raw_stdout = raw_stderr = None
+    if capture_bytes:
+        raw_stdout, raw_stderr = stdout, stderr
+        stdout = stdout.decode("utf-8", errors="replace")
+        stderr = stderr.decode("utf-8", errors="replace")
+    return RunResult(
+        stdout, stderr, 124 if timed_out else returncode, seconds, timed_out,
+        stdout_bytes, stderr_bytes, raw_stdout=raw_stdout, raw_stderr=raw_stderr,
+    )
 
 
 def user_manager_controllers(uid: int | None = None) -> set[str] | None:
@@ -576,6 +616,7 @@ def run_systemd_scope(
     scope_env: Mapping[str, str] | None = None,
     oom_group: bool = False,
     scratch_root: pathlib.Path | None = None,
+    capture_bytes: bool = False,
 ) -> RunResult:
     """Run one workload in a fresh limited cgroup with an external observer.
 
@@ -585,15 +626,13 @@ def run_systemd_scope(
     with a global 500 ms cleanup allowance, then kills the invocation cgroup.
     CPU budgets still apply to the whole scope; seconds includes teardown.
     """
-    from scope_memory import MemoryObserver
+    from scope_memory import MemoryObserver, request_cancel
 
     if not unit_prefix.startswith("acacia-"):
         raise ValueError("unit_prefix must start with 'acacia-' so campaign sweeps can find it")
-    cav_front = pathlib.Path(cmd[0]).name in CAV_TLSF_FRONTS
-    capture_options = {"capture_bytes": True} if cav_front else {}
     if sys.platform != "linux":
         result = run_process_group(cmd, timeout, env, capture_filter, capture_consumer,
-                                   **capture_options)
+                                   capture_bytes=capture_bytes)
         return replace(result,
                        scope_memory_peak_missing_reason="unsupported: cgroup v2 requires Linux",
                        scope_memory_events_missing_reason="unsupported: cgroup v2 requires Linux",
@@ -627,48 +666,100 @@ def run_systemd_scope(
                        *(["--oom-group"] if oom_group else []), "--", *cmd]
         observer = MemoryObserver(state)
         previous_handlers = {}
+        interrupted = None
+        stopped = False
+
+        def stop_scope():
+            nonlocal stopped
+            if not stopped:
+                stopped = True
+                _stop_user_scope(unit)
+
         if threading.current_thread() is threading.main_thread():
             def cleanup_on_signal(signum, frame):
-                observer.cancel()
-                _stop_user_scope(unit)
-                previous = previous_handlers[signal.Signals(signum)]
-                if callable(previous):
-                    previous(signum, frame)
-                raise SystemExit(128 + signum)
-            for handled in (signal.SIGTERM, signal.SIGHUP):
+                nonlocal interrupted
+                if interrupted is None:
+                    interrupted = signum
+            for handled in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
                 previous_handlers[handled] = signal.getsignal(handled)
                 signal.signal(handled, cleanup_on_signal)
         try:
             run = run_process_group(scoped_cmd, timeout, env, capture_filter,
-                                    capture_consumer, timeout_handler=observer.cancel,
-                                    **capture_options)
+                                    capture_consumer, timeout_handler=lambda: request_cancel(state),
+                                    capture_bytes=capture_bytes,
+                                    pending_signal=(lambda: interrupted) if previous_handlers else None,
+                                    stop_scope=stop_scope)
             observer.finished.wait(1)
             snapshot = dict(observer.snapshot)
-            workload_returncode = snapshot.pop("workload_returncode", run.returncode)
-            returncode = run.returncode if run.timed_out else workload_returncode
+            workload = snapshot.pop("workload_returncode", None)
+            returncode = run.returncode
+            if not run.timed_out and workload is not None:
+                if returncode == (workload if workload >= 0 else 128 - workload):
+                    returncode = workload
+                elif returncode in (0, 1):
+                    returncode = 125
             events = json.loads(snapshot.get("scope_memory_events") or "{}")
             limited = bool(events.get("oom_kill", 0)) and returncode != 0
-            if cav_front:
-                # Acacia v1 can report REALIZABLE when a worker is OOM-killed.
-                limited = any(events.get(key, 0) for key in ("oom", "oom_kill", "oom_group_kill"))
-                if returncode in (0, 1) and not events:
-                    returncode = 2
             return replace(run, returncode=returncode, scope_unit=f"{unit}.scope", **snapshot,
                            resource_limited=limited and not run.timed_out)
         finally:
             # The observer has read before ack/normal deletion or timeout stop.
             # If the owner failed to publish, leave explicit missing reasons.
-            if not observer.finished.is_set():
+            if not stopped and not observer.finished.is_set():
                 observer.cancel()
             observer.close()
-            _stop_user_scope(unit)
+            stop_scope()
             for handled, previous in previous_handlers.items():
                 signal.signal(handled, previous)
+            if interrupted is not None:
+                raise SystemExit(128 + interrupted)
 
 
 #: The two verdicts that count as an answer. Every other outcome -- a timeout,
 #: a resource limit, UNKNOWN, an error -- is a non-answer, and PAR-2 charges it.
 SOLVED = frozenset({"REALIZABLE", "UNREALIZABLE"})
+
+
+def runtime_manifest_path(output):
+    return output.with_name(f"{output.stem}-runtime.sha256.json")
+
+
+def load_runtime_manifest(output):
+    try:
+        manifest = json.loads(runtime_manifest_path(output).read_text())
+    except FileNotFoundError:
+        return {}
+    if not isinstance(manifest, dict):
+        raise ValueError(f"{output}: invalid series manifest")
+    return manifest
+
+
+def observation_matches_series(row, manifest):
+    digest = row.get("series_digest")
+    inputs = manifest.get("inputs")
+    return (manifest.get("matches") is True
+            and digest == manifest.get("series_digest")
+            and isinstance(inputs, dict)
+            and all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
+                    for value in (digest, manifest.get("backend_sha256"),
+                                  inputs.get(row.get("tlsf_file")))))
+
+
+def clean_observation(row, manifest):
+    """Require a decisive stdout verdict and successful execution with clean scope evidence."""
+    from scope_memory import clean_memory_events, recorded_memory_events
+
+    result = row["result"]
+    events = row.get("scope_memory_events")
+    stdout_bytes = row.get("stdout_bytes", "")
+    return (observation_matches_series(row, manifest)
+            and result in SOLVED and row.get("reported_verdict") == result
+            and stdout_bytes.isdecimal() and bool(stdout_bytes.strip("0"))
+            and row.get("exit_code") == str(TOOL_EXIT_CODES["acacia"][result])
+            and row.get("timed_out") == "false" and not row.get("resource_reason")
+            and (not (row.get("scope_unit") or row.get("memory_cgroup") or events)
+                 or (not row.get("scope_memory_events_missing_reason")
+                     and clean_memory_events(recorded_memory_events(events)))))
 
 
 def par2(solved_seconds: float, unsolved: int, timeout: float) -> float:
@@ -681,6 +772,19 @@ def par2(solved_seconds: float, unsolved: int, timeout: float) -> float:
     used to be written out at four call sites.
     """
     return solved_seconds + 2.0 * timeout * unsolved
+
+
+def verdict_from_output(text: str | None, *, on_conflict: str = "last") -> str | None:
+    """Parse bare or utils::vout-prefixed verdicts. Return None on a conflict by default."""
+    if not text:
+        return None
+    matches = VERDICT_RE.findall(text)
+    verdicts = set(matches)
+    if len(verdicts) > 1:
+        if on_conflict == "raise":
+            raise ValueError(f"conflicting printed verdicts: {sorted(verdicts)}")
+        return None
+    return matches[-1] if matches else None
 
 
 def parse_acacia_result(stdout_stderr: str) -> str:
@@ -701,7 +805,7 @@ CACTUS_NON_SOLVED_RESULTS = (
 )
 
 
-def classify_run(run: RunResult, tool: str = "acacia") -> str:
+def classify_run(run: RunResult, tool: str = "acacia", *, cav_front: bool = False) -> str:
     """Classify a bounded tool run, requiring output/exit-code agreement."""
     try:
         expected_exit = TOOL_EXIT_CODES[tool]
@@ -711,10 +815,24 @@ def classify_run(run: RunResult, tool: str = "acacia") -> str:
         return "TIMEOUT"
     if run.resource_limited:
         return "RESOURCE_LIMIT"
+    if cav_front:
+        from scope_memory import clean_memory_events, positive_oom, recorded_memory_events
+
+        events = recorded_memory_events(run.scope_memory_events)
+        if positive_oom(events):
+            return "RESOURCE_LIMIT"
     # Join rather than concatenate: a stdout without its trailing newline would
     # otherwise fuse its last line onto the first line of stderr, and the verdict
     # parse is line-anchored.
-    result = parse_acacia_result("\n".join((run.stdout, run.stderr)))
+    output = "\n".join((run.stdout, run.stderr))
+    result = parse_acacia_result(run.stdout if cav_front else output)
+    if cav_front and result in SOLVED:
+        if verdict_from_output(output) != result or CAV_FAILURE_RE.search(output):
+            return "ERROR"
+        if (run.returncode == expected_exit[result]
+                and (run.scope_unit or run.memory_cgroup or run.scope_memory_events)
+                and (run.scope_memory_events_missing_reason or not clean_memory_events(events))):
+            return "UNKNOWN"
     if run.returncode == expected_exit.get(result):
         return result
     return "ERROR"
@@ -738,15 +856,21 @@ def build_pair_command(tool, binary, ltl, ins, outs, semantics=None):
     raise ValueError(f"unknown tool: {tool}")
 
 
-def read_part(path: str | pathlib.Path) -> tuple[str, str]:
-    """Read a TLSF-style .part file as input/output proposition lists."""
+def read_part(path: str | pathlib.Path, *, strict: bool = False) -> tuple[str, str]:
+    """Read a .part file, requiring both exact declarations in strict mode."""
     inputs: list[str] = []
     outputs: list[str] = []
     target: list[str] | None = None
+    seen = set()
     for raw in pathlib.Path(path).read_text().splitlines():
         line = raw.split("#", 1)[0].strip()
         if not line:
             continue
+        if strict and line.startswith("."):
+            directive = line.split(maxsplit=1)[0]
+            if directive not in (".inputs", ".outputs") or directive in seen:
+                raise ValueError(f"invalid partition declaration: {directive}")
+            seen.add(directive)
         lower = line.lower()
         if lower.startswith(".inputs"):
             target = inputs
@@ -757,6 +881,8 @@ def read_part(path: str | pathlib.Path) -> tuple[str, str]:
         if target is None:
             continue
         target.extend(p for p in line.replace(",", " ").split() if p)
+    if strict and len(seen) != 2:
+        raise ValueError("partition requires one .inputs and one .outputs declaration")
     return ",".join(inputs), ",".join(outputs)
 
 
