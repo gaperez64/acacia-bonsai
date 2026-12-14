@@ -248,6 +248,40 @@ backward search. `unreal:formula:forward` proves unrealizability through a formu
 transformation and forward search. Compiled components determine available arms;
 see [configuration](configuration.md) and `--help`.
 
+`--budget-slots N` uses the default decision race's divisors for main
+construction limits and process RSS shares. Select a subset of the default
+workers and set `N` to the full default count for the input mode, including any
+optional obligation helper. Use `--budget-slots 7` for a TLSF decision with the first
+`docker_default` preset. TLSF inputs must pass the default race's legacy
+preparation, even when the selection omits the legacy arms. Combining the
+pin with `-s` is an error. For a pinned run, only selected arms can start or
+supply a verdict. Acacia resolves `--translation-effort` against the effective
+default worker list and uses those settings for the retained legacy arms.
+
+Parity, count, and the obligation helper's `equal` policy use `N` for their
+RSS shares. Ordinary construction excludes the default helper slot. Under
+scoped headroom accounting, OxiDD parity construction also excludes the default
+count slot, even if count is omitted. The count worker's graph limit uses the
+full memory cap.
+
+Use the same memory scope, share policies and solver time budget for both
+runs. Set `ACACIA_OUTER_DEADLINE_MONOTONIC` to the absolute deadline in
+monotonic seconds immediately before launching Acacia inside the scope.
+The budget covers frontend preparation and solving. Matching requires the
+reference workers and helper control to set up successfully. Use setup
+diagnostics and worker records to exclude affected pairs.
+
+Preprocessing order follows the selected workers, including which legacy arm
+publishes eligibility for the helper. With the restriction prepass enabled,
+Acacia rejects a pinned TLSF selection before launch with exit status 3 if it
+would move a polarity's restriction prepass to another arm. Removing every
+eligible arm of a polarity drops its prepass. CPU contention, helper admission
+and live headroom can vary with the selection.
+
+Help and usage errors include three lines for `--budget-slots` and describe
+how it affects `--obligation-memory-share equal`. GNU `getopt_long` accepts
+unambiguous prefixes such as `--b`.
+
 `-r LIST` selects realizability with `small`/`any` translation; `-u LIST` selects
 unrealizability via `formula`, `automaton` or `both`. Each enables only its own
 direction unless both are supplied. Both need values and cannot combine with

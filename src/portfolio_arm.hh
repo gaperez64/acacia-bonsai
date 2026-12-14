@@ -76,6 +76,15 @@ struct portfolio_arm {
         : unreal (is_unreal), both (is_both), kind (native_kind), legacy (std::nullopt) {}
 };
 
+inline const portfolio_arm* restriction_prepass_arm (const std::vector<portfolio_arm>& arms,
+                                                     bool unreal) {
+  const auto arm = std::ranges::find_if (arms, [=] (const auto& candidate) {
+    return candidate.legacy && candidate.unreal == unreal &&
+           (!unreal || candidate.legacy->unreal_x == UNREAL_X_FORMULA);
+  });
+  return arm == arms.end () ? nullptr : &*arm;
+}
+
 enum class portfolio_arm_parse_error {
   none,
   empty_list,

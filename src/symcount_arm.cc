@@ -18,6 +18,8 @@ namespace acacia {
     // Size from the scope/address-space cap; the parent enforces RSS sharing with parity workers.
     const auto share = obligation::rss_share (1);
     bound.max_vertices = bound.max_edges = std::max<uint64_t> (1, share / 512);
+    test_budget_metric ("max_vertices", bound.max_vertices);
+    test_budget_metric ("max_edges", bound.max_edges);
     symcount::result result;
     std::vector<unsigned> retry_sizes;
     bool retry_encoded = false;

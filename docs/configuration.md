@@ -126,13 +126,17 @@ The process supervisor handles cancellation and invocation deadlines.
 construction or the invocation deadline, whichever comes first. The worker
 checks it during import and between later solving and controller-encoding stages.
 
-Parity workers use the obligation helper's address-space cap. To set the soft
-RSS share, the supervisor divides half the available cap by the number of
-scheduled workers. It counts a slot for the obligation helper once it allocates
+Parity workers use the obligation helper's address-space cap. By default, the
+soft RSS share is half the available cap divided by the number of scheduled
+workers. The supervisor counts a slot for the obligation helper once it allocates
 the helper's shared control, even if the helper never runs. With a finite
 cgroup limit and `--parity-memory-share headroom`, OxiDD excludes
 `both:symcount:spot` when sizing its construction budget. The supervisor
 counts that arm for the runtime RSS share.
+
+With `--budget-slots`, these divisors come from the default decision race for
+the input mode. Scoped headroom also excludes the default count slot from OxiDD
+construction when count is omitted. See the [CLI matching conditions](cli.md#choose-solver-workers).
 
 On Linux, the supervisor enforces the default `headroom` share when
 `memory.current` is at or above seven-eighths of a finite `memory.max`. It

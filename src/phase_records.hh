@@ -1167,6 +1167,22 @@ namespace acacia {
     legacy_metric (key, text);
   }
 
+#if defined(ACACIA_PORTFOLIO_TEST_HOOKS) && !defined(NDEBUG)
+  static inline bool test_budget_records () noexcept {
+    return std::getenv ("ACACIA_TEST_BUDGET_RECORDS") != nullptr;
+  }
+#endif
+
+  static inline void test_budget_metric (const char* key, uint64_t value) noexcept {
+#if defined(ACACIA_PORTFOLIO_TEST_HOOKS) && !defined(NDEBUG)
+    if (test_budget_records ())
+      legacy_count (key, value);
+#else
+    (void) key;
+    (void) value;
+#endif
+  }
+
   class legacy_phase {
       const char* name_;
       phase_stamp start_;

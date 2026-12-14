@@ -199,6 +199,19 @@ def main() -> None:
             assert only_phases["final_checks"]["work_count"] == 1, only_phases
             assert only_phases["target_reductions"]["work_count"] == 1, only_phases
 
+            transfer_off_records = root / f"{name}-transfer-off-records"
+            transfer_off_records.mkdir()
+            off_result, off_output, off_rows = run(
+                binary, path, real_only_arm, transfer_off_records,
+                extra_args=("--r-prepass", "off"))
+            assert (off_result, off_output) == (only_result, only_output), name
+            off_routes = {row["route"] for row in off_rows if row.get("event") == "route_start"}
+            assert off_routes & {"seed_discovery", "R", "U", "direct"} == {"direct"}, off_rows
+            off_phases = {row["phase"]: row for row in off_rows if row.get("arm") == real_only_arm}
+            assert off_phases["seed_cache"]["work_count"] == 0, off_phases
+            assert off_phases["final_checks"]["work_count"] == 1, off_phases
+            assert off_phases["target_reductions"]["work_count"] == 1, off_phases
+
             if hook_binary is not None:
                 max_checks = {"real": 2, "unreal": 1, "plain": 3}[name]
                 for arm in (("both:gr1-lift:oxidd", real_only_arm) if name == "real"

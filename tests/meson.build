@@ -1299,6 +1299,17 @@ if host_machine.system () == 'linux' and get_option ('acacia_preset') == first_s
         is_parallel : false)
 endif
 
+if preparation_fault_link_args.length () != 0 and get_option ('acacia_preset') == first_shipping_preset
+  shipping_args = run_command (
+    py, files ('../scripts/acacia-config.py'), 'meson-args', first_shipping_preset,
+    check : true).stdout ().strip ().split (' ')
+  if '-Dacacia_default_arms=' + default_arms_opt in shipping_args
+    test ('budget-slots', py,
+          args : [files ('check-budget-slots.py'), game_backend_integration, default_arms_opt],
+          suite : ['unit', 'tlsf', 'attribution'], depends : [game_backend_integration], timeout : 60)
+  endif
+endif
+
 if get_option ('buildtype') == 'debug' and host_machine.system () == 'linux'
   record_setup_faults = shared_library ('record-setup-faults', 'phase_record_setup_faults.c',
                                         dependencies : cpp.find_library ('dl'))
