@@ -120,11 +120,15 @@ void show_help (const char* program_name) {
       << "                    both:symcount:spot (count-quotiented symmetric specs);\n"
       << "                    require -T FILE;\n"
       << "                    native arms have no provider and do not support -s\n"
+      << "  --budget-slots N  Keep the default budget split when running fewer workers.\n"
+      << "                    Use in decision mode with a subset of the default workers.\n"
+      << "                    Set N to the default worker count, including any helper.\n"
       << "  --obligation-memory-share VAL [equal|alone] (default equal)\n"
       << "                    the helper allowance is half the smaller of the memory\n"
-      << "                    limit and 8 GiB (at most 4 GiB); equal divides it among\n"
-      << "                    launched workers, alone gives all of it to the helper;\n"
-      << "                    the separate 8 GiB address-space cap still applies\n"
+      << "                    limit and 8 GiB (at most 4 GiB). By default, equal divides\n"
+      << "                    it among launched workers. With --budget-slots, equal\n"
+      << "                    uses the pinned count. Alone gives it all to the helper.\n"
+      << "                    The separate 8 GiB address-space cap still applies.\n"
       << "  --parity-memory-share VAL [equal|headroom] (default headroom)\n"
       << "                    headroom enforces the equal share only when the solver's\n"
       << "                    memory scope is nearly exhausted; without a readable limit,\n"
@@ -446,6 +450,19 @@ void process_tlsf_file (const std::string& arg, arg_parse_result& result) {
   result.tlsf_specified = true;
 }
 
+uint64_t outer_deadline_ns () {
+  const char* value = std::getenv ("ACACIA_OUTER_DEADLINE_MONOTONIC");
+  if (!value || !*value)
+    return 0;
+  char* end = nullptr;
+  errno = 0;
+  const long double seconds = std::strtold (value, &end);
+  if (errno || end == value || *end || !std::isfinite (seconds) || seconds <= 0 ||
+      seconds >= static_cast<long double> (UINT64_MAX) / 1000000000.0L)
+    error (EXIT_CODE_ERROR, "Error: invalid ACACIA_OUTER_DEADLINE_MONOTONIC.\n");
+  return std::max<uint64_t> (1, static_cast<uint64_t> (seconds * 1000000000.0L));
+}
+
 /**
  * Function that parses the arguments into an ArgParseResult object.
  *
@@ -462,6 +479,7 @@ arg_parse_result arg_parser (int argc, char** argv) {
   std::optional<int> sgn_kmin = std::nullopt;
   static constexpr int OPT_AIGER_MODE = 1020;
   static constexpr int OPT_AIGER_ABC = 1022;
+  static constexpr int OPT_BUDGET_SLOTS = 1023;
   static constexpr int OPT_PARITY_MEALY_REDUCTION = 1021;
   static constexpr int OPT_RESTRICTION_PREPASS = 1019;
   static constexpr int OPT_ORACLE_LAYOUT = 1014;
@@ -499,6 +517,7 @@ arg_parse_result arg_parser (int argc, char** argv) {
       {"real-backend", required_argument, nullptr, OPT_REAL_BACKEND},
       {"unreal-backend", required_argument, nullptr, OPT_UNREAL_BACKEND},
       {"arms", required_argument, nullptr, OPT_ARMS},
+      {"budget-slots", required_argument, nullptr, OPT_BUDGET_SLOTS},
       {"obligation-memory-share", required_argument, nullptr, OPT_OBLIGATION_MEMORY_SHARE},
       {"parity-memory-share", required_argument, nullptr, OPT_PARITY_MEMORY_SHARE},
       {"real-provider", required_argument, nullptr, OPT_REAL_PROVIDER},
@@ -716,6 +735,15 @@ arg_parse_result arg_parser (int argc, char** argv) {
         else
           error (EXIT_CODE_ERROR, "Error: --parity-memory-share expects equal or headroom.\n");
         break;
+      case OPT_BUDGET_SLOTS: {
+        const std::string_view text (optarg);
+        size_t value = 0;
+        const auto parsed = std::from_chars (text.data (), text.data () + text.size (), value);
+        if (parsed.ec != std::errc {} || parsed.ptr != text.data () + text.size () || value == 0)
+          error (EXIT_CODE_ERROR, "Error: --budget-slots expects a positive integer.\n");
+        retval.budget_slots = value;
+        break;
+      }
       case OPT_LIFT_MAX_PREDICATE_ARITY: {
         const std::string_view text (optarg);
         int value = 0;
@@ -795,69 +823,82 @@ arg_parse_result arg_parser (int argc, char** argv) {
     }
   }
 
+  if (retval.budget_slots && retval.synth_fname)
+    error (EXIT_CODE_ERROR, "Error: --budget-slots is only supported in decision mode.\n");
+
+  std::string_view default_arms = ACACIA_DEFAULT_ARMS;
+#if defined(ACACIA_PORTFOLIO_TEST_HOOKS) && !defined(NDEBUG)
+  if (const char* value = retval.budget_slots ? std::getenv ("ACACIA_TEST_DEFAULT_ARMS") : nullptr)
+    default_arms = value;
+#endif
+  const auto preset_arms = [&] {
+    auto parsed = parse_portfolio_arms (default_arms);
+    if (parsed.error != portfolio_arm_parse_error::none)
+      error (EXIT_CODE_ERROR,
+             "Error: this build's acacia_default_arms is not valid --arms syntax (%s).\n",
+             default_arms.data ());
+    return std::move (parsed.arms);
+  };
+
   // --unreal-translation-pref selects no arms by itself: it only overrides
   // primary_translation_pref, and has an effect only when -u also runs an
   // unreal child.  Given without -u it must not suppress the default
   // portfolio below -- unreal_strategies is what decides whether an unreal
   // child was actually requested, not whether this override was mentioned.
   const bool explicit_arms = retval.arms.has_value ();
-  bool build_default_arms = false;
-  if (not retval.arms.has_value () and not retval.real_strategies.has_value () and
-      not retval.unreal_strategies.has_value ()) {
+  const bool build_default_arms =
+      !explicit_arms && !retval.real_strategies && !retval.unreal_strategies;
+  if (build_default_arms) {
     // A build may ship a portfolio of its own, because the best measured
     // configuration is an arm mix rather than a compile-time backend choice and
     // a shipped configuration has to be able to express one.  An empty string --
     // the default -- keeps the historical portfolio, so builds that say nothing
     // behave exactly as before.  A malformed value is a build error surfaced at
     // the first run rather than a silently different portfolio.
-    if (std::string_view {ACACIA_DEFAULT_ARMS}.empty ()) {
+    if (default_arms.empty ()) {
       retval.real_strategies = default_real_strategies ();
       retval.unreal_strategies = default_unreal_strategies ();
       retval.primary_translation_pref = retval.real_strategies->front ();
     }
-    else {
-      auto parsed = parse_portfolio_arms (ACACIA_DEFAULT_ARMS);
-      if (parsed.error != portfolio_arm_parse_error::none)
-        error (EXIT_CODE_ERROR,
-               "Error: this build's acacia_default_arms is not valid --arms "
-               "syntax (%s).\n",
-               ACACIA_DEFAULT_ARMS);
-      retval.arms = std::move (parsed.arms);
-      build_default_arms = true;
-    }
+    else
+      retval.arms = preset_arms ();
   }
 
-  if (build_default_arms && (not retval.tlsf_specified || retval.synth_fname)) {
+  const auto filter_default_arms = [&] (std::vector<portfolio_arm>& arms,
+                                        TRANSLATION_PREF_T primary, bool verbose) {
+    if (retval.tlsf_specified && !retval.synth_fname)
+      return;
     // Recurrence is decision-only; keep the default arm's existing synthesis route.
     if (retval.synth_fname)
-      for (auto& arm : *retval.arms)
+      for (auto& arm : arms)
         if (arm.legacy && arm.legacy->provider == acacia::automaton_provider::closure_recurrence)
           arm.legacy->provider = acacia::automaton_provider::frozen_graph;
-    const bool needed_real = std::ranges::any_of (
-        *retval.arms, [] (const auto& arm) { return !arm.unreal || arm.both; });
-    const bool needed_unreal = std::ranges::any_of (
-        *retval.arms, [] (const auto& arm) { return arm.unreal || arm.both; });
-    std::erase_if (*retval.arms, [&] (const portfolio_arm& arm) {
+    const bool needed_real =
+        std::ranges::any_of (arms, [] (const auto& arm) { return !arm.unreal || arm.both; });
+    const bool needed_unreal =
+        std::ranges::any_of (arms, [] (const auto& arm) { return arm.unreal || arm.both; });
+    std::erase_if (arms, [&] (const portfolio_arm& arm) {
       if (arm.kind == portfolio_arm_kind::legacy || arm.kind == portfolio_arm_kind::obligation ||
           arm.kind == portfolio_arm_kind::parity)
         return false;
-      if (retval.verbose_level)
+      if (verbose)
         std::cerr << "Skipping default arm " << arm.native_name ()
                   << (retval.synth_fname ? " during synthesis" : " without -T") << '\n';
       return true;
     });
-    const bool has_real = std::ranges::any_of (
-        *retval.arms, [] (const auto& arm) { return !arm.unreal || arm.both; });
-    const bool has_unreal = std::ranges::any_of (
-        *retval.arms, [] (const auto& arm) { return arm.unreal || arm.both; });
+    const bool has_real =
+        std::ranges::any_of (arms, [] (const auto& arm) { return !arm.unreal || arm.both; });
+    const bool has_unreal =
+        std::ranges::any_of (arms, [] (const auto& arm) { return arm.unreal || arm.both; });
     if (needed_real && !has_real)
       for (auto preference : default_real_strategies ())
-        retval.arms->emplace_back (false, preference, UNREAL_X_FORMULA, retval.real_backend);
+        arms.emplace_back (false, preference, UNREAL_X_FORMULA, retval.real_backend);
     if (needed_unreal && !has_unreal)
       for (auto strategy : default_unreal_strategies ())
-        retval.arms->emplace_back (true, retval.primary_translation_pref, strategy,
-                                   retval.unreal_backend);
-  }
+        arms.emplace_back (true, primary, strategy, retval.unreal_backend);
+  };
+  if (build_default_arms && retval.arms)
+    filter_default_arms (*retval.arms, retval.primary_translation_pref, retval.verbose_level != 0);
 
   if (retval.synth_fname.has_value ()) {
     const bool obligation_synthesis =
@@ -917,68 +958,108 @@ arg_parse_result arg_parser (int argc, char** argv) {
 
   // Keep the historical real-first, unreal-second launch order while giving
   // the executable one representation for both legacy selection and --arms.
-  if (not retval.arms.has_value ()) {
-    retval.arms.emplace ();
-    if (retval.real_strategies.has_value ())
-      for (TRANSLATION_PREF_T preference : *retval.real_strategies)
-        retval.arms->push_back ({false, preference, UNREAL_X_FORMULA, retval.real_backend});
-    if (retval.unreal_strategies.has_value ())
-      for (UNREAL_X_T strategy : *retval.unreal_strategies)
-        retval.arms->push_back (
-            {true, retval.primary_translation_pref, strategy, retval.unreal_backend});
+  const auto append_legacy_arms = [&] (std::vector<portfolio_arm>& arms,
+                                       const std::optional<std::vector<TRANSLATION_PREF_T>>& real,
+                                       const std::optional<std::vector<UNREAL_X_T>>& unreal,
+                                       TRANSLATION_PREF_T primary) {
+    if (real)
+      for (auto preference : *real)
+        arms.emplace_back (false, preference, UNREAL_X_FORMULA, retval.real_backend);
+    if (unreal)
+      for (auto strategy : *unreal)
+        arms.emplace_back (true, primary, strategy, retval.unreal_backend);
+  };
+  if (!retval.arms)
+    append_legacy_arms (retval.arms.emplace (), retval.real_strategies, retval.unreal_strategies,
+                        retval.primary_translation_pref);
+
+  std::vector<portfolio_arm> reference_arms;
+  const bool validate_reference = retval.budget_slots && !build_default_arms;
+  if (validate_reference) {
+    if (default_arms.empty ())
+      append_legacy_arms (reference_arms, default_real_strategies (), default_unreal_strategies (),
+                          ACACIA_TRANSLATION_PREF);
+    else {
+      reference_arms = preset_arms ();
+      filter_default_arms (reference_arms,
+                           unreal_translation_pref_specified ? retval.primary_translation_pref
+                                                             : ACACIA_TRANSLATION_PREF,
+                           false);
+    }
+  }
+  bool reference_legacy = false;
+  if (retval.budget_slots) {
+    const auto& reference = build_default_arms ? *retval.arms : reference_arms;
+    if (*retval.budget_slots != reference.size ())
+      error (EXIT_CODE_ERROR, "Error: --budget-slots must equal the default worker count (%zu).\n",
+             reference.size ());
+    reference_legacy =
+        std::ranges::contains (reference, portfolio_arm_kind::legacy, &portfolio_arm::kind);
+    retval.budget_helper =
+        std::ranges::contains (reference, portfolio_arm_kind::obligation, &portfolio_arm::kind);
+    retval.budget_count =
+        std::ranges::count (reference, portfolio_arm_kind::symcount, &portfolio_arm::kind);
   }
 
-  for (auto& arm : *retval.arms) {
-    if (arm.kind == portfolio_arm_kind::obligation) {
-      retval.obligation_explicit = explicit_arms;
-      continue;
-    }
-    if (arm.kind == portfolio_arm_kind::parity)
-      continue;
-    if (arm.kind != portfolio_arm_kind::legacy) {
-      if (not retval.tlsf_specified)
-        error (EXIT_CODE_ERROR, "Error: native arms require -T FILE.\n");
-      continue;
-    }
-    // Validate default arms too, using the same compile-gate errors as explicit
-    // backend requests. A provider selection never changes the backend.
-    auto& legacy = *arm.legacy;
-    process_arg_game_backend (acacia::game_backend_name (legacy.backend), legacy.backend, "arms");
-    if (!legacy.provider_explicit)
-      legacy.provider = arm.unreal ? retval.unreal_provider : retval.real_provider;
-    process_arg_provider (acacia::automaton_provider_name (legacy.provider), legacy.provider,
-                          "arms");
-    if (legacy.provider == acacia::automaton_provider::closure_recurrence) {
-      const bool backward = !arm.unreal && legacy.translation_pref == spot::postprocessor::Small &&
-                            legacy.backend == acacia::game_backend::backward;
-      const bool sparse = legacy.backend == acacia::game_backend::spot_guarded_sparse &&
-                          (!arm.unreal || legacy.unreal_x == UNREAL_X_FORMULA);
-      if ((!backward && !sparse) || retval.synth_fname)
-        error (EXIT_CODE_ERROR,
-               "Error: closure-recurrence requires real:small:backward or spot-guarded-sparse "
-               "(real or unreal:formula), decision only.\n");
-    }
-    else if (legacy.provider != acacia::automaton_provider::frozen_graph) {
-      if (arm.unreal && legacy.unreal_x == UNREAL_X_AUTOMATON)
-        error (EXIT_CODE_ERROR,
-               "Error: unsupported configuration: the automaton-unreal route must remain eager; "
-               "use frozen-graph or the formula-unreal route.\n");
-      if (acacia::is_closure_provider (legacy.provider)) {
-        if (legacy.backend != acacia::game_backend::spot_guarded_sparse)
-          error (EXIT_CODE_ERROR, "Error: closure-buchi requires spot-guarded-sparse.\n");
+  const auto validate_arms = [&] (std::vector<portfolio_arm>& arms, bool explicit_selection) {
+    for (auto& arm : arms) {
+      if (arm.kind == portfolio_arm_kind::obligation) {
+        if (explicit_selection)
+          retval.obligation_explicit = true;
+        continue;
       }
-      else if (legacy.backend != acacia::game_backend::spot_guarded)
-        error (EXIT_CODE_ERROR,
-               "Error: unsupported configuration: a Spot TAA provider requires --real-backend "
-               "spot-guarded "
-               "or the corresponding unreal/--arms selection.\n");
+      if (arm.kind == portfolio_arm_kind::parity)
+        continue;
+      if (arm.kind != portfolio_arm_kind::legacy) {
+        if (not retval.tlsf_specified)
+          error (EXIT_CODE_ERROR, "Error: native arms require -T FILE.\n");
+        continue;
+      }
+      // Validate default arms too, using the same compile-gate errors as explicit
+      // backend requests. A provider selection never changes the backend.
+      auto& legacy = *arm.legacy;
+      process_arg_game_backend (acacia::game_backend_name (legacy.backend), legacy.backend,
+                                "arms");
+      if (!legacy.provider_explicit)
+        legacy.provider = arm.unreal ? retval.unreal_provider : retval.real_provider;
+      process_arg_provider (acacia::automaton_provider_name (legacy.provider), legacy.provider,
+                            "arms");
+      if (legacy.provider == acacia::automaton_provider::closure_recurrence) {
+        const bool backward = !arm.unreal &&
+                              legacy.translation_pref == spot::postprocessor::Small &&
+                              legacy.backend == acacia::game_backend::backward;
+        const bool sparse = legacy.backend == acacia::game_backend::spot_guarded_sparse &&
+                            (!arm.unreal || legacy.unreal_x == UNREAL_X_FORMULA);
+        if ((!backward && !sparse) || retval.synth_fname)
+          error (EXIT_CODE_ERROR,
+                 "Error: closure-recurrence requires real:small:backward or spot-guarded-sparse "
+                 "(real or unreal:formula), decision only.\n");
+      }
+      else if (legacy.provider != acacia::automaton_provider::frozen_graph) {
+        if (arm.unreal && legacy.unreal_x == UNREAL_X_AUTOMATON)
+          error (EXIT_CODE_ERROR,
+                 "Error: unsupported configuration: the automaton-unreal route must remain eager; "
+                 "use frozen-graph or the formula-unreal route.\n");
+        if (acacia::is_closure_provider (legacy.provider)) {
+          if (legacy.backend != acacia::game_backend::spot_guarded_sparse)
+            error (EXIT_CODE_ERROR, "Error: closure-buchi requires spot-guarded-sparse.\n");
+        }
+        else if (legacy.backend != acacia::game_backend::spot_guarded)
+          error (EXIT_CODE_ERROR,
+                 "Error: unsupported configuration: a Spot TAA provider requires --real-backend "
+                 "spot-guarded "
+                 "or the corresponding unreal/--arms selection.\n");
+      }
     }
-  }
 
-  for (size_t i = 0; i < retval.arms->size (); ++i)
-    for (size_t j = 0; j < i; ++j)
-      if ((*retval.arms)[i] == (*retval.arms)[j])
-        error (EXIT_CODE_ERROR, "Error: duplicate arm after provider selection.\n");
+    for (size_t i = 0; i < arms.size (); ++i)
+      for (size_t j = 0; j < i; ++j)
+        if (arms[i] == arms[j])
+          error (EXIT_CODE_ERROR, "Error: duplicate arm after provider selection.\n");
+  };
+  validate_arms (*retval.arms, explicit_arms);
+  if (validate_reference)
+    validate_arms (reference_arms, false);
 
   // Select the entire source before parsing so runtime values never inherit build overrides.
   // Both sources are validated here, once the effective portfolio/providers are known.
@@ -1020,7 +1101,8 @@ arg_parse_result arg_parser (int argc, char** argv) {
         effort_overrides.emplace_back (entry.substr (0, equal), effort);
     }
   }
-  for (auto& arm : *retval.arms)
+  auto& effort_arms = validate_reference ? reference_arms : *retval.arms;
+  for (auto& arm : effort_arms)
     if (arm.legacy)
       arm.legacy->translation_effort = retval.translation_effort;
   const auto translates = [&] (const auto& legacy) {
@@ -1030,19 +1112,20 @@ arg_parse_result arg_parser (int argc, char** argv) {
   };
   for (const auto& [name, effort] : effort_overrides) {
     portfolio_arm* match = nullptr;
-    for (auto& arm : *retval.arms) {
+    for (auto& arm : effort_arms) {
       if (!arm.legacy || (build_default_effort && !translates (*arm.legacy)))
         continue;
       const auto& legacy = *arm.legacy;
-      const std::string base = std::string (arm.unreal ? "unreal:" : "real:") +
+      const std::string base =
+          std::string (arm.unreal ? "unreal:" : "real:") +
           (arm.unreal ? (legacy.unreal_x == UNREAL_X_FORMULA ? "formula" : "automaton")
                       : translation_pref_name (legacy.translation_pref)) +
           ":" + acacia::game_backend_name (legacy.backend);
       if (name != base && name != base + ":" + acacia::automaton_provider_name (legacy.provider))
         continue;
       if (match)
-        error (EXIT_CODE_ERROR,
-               "Error: ambiguous arm '%s' in %s; add :provider.\n", name.c_str (), effort_option);
+        error (EXIT_CODE_ERROR, "Error: ambiguous arm '%s' in %s; add :provider.\n", name.c_str (),
+               effort_option);
       match = &arm;
     }
     if (!match) {
@@ -1059,10 +1142,34 @@ arg_parse_result arg_parser (int argc, char** argv) {
              acacia::automaton_provider_name (match->legacy->provider));
     match->legacy->translation_effort = effort;
   }
+  if (validate_reference) {
+    for (auto& arm : *retval.arms) {
+      const auto reference = std::ranges::find (reference_arms, arm);
+      if (reference == reference_arms.end ())
+        error (EXIT_CODE_ERROR,
+               "Error: --budget-slots requires a subset of the default worker list.\n");
+      if (arm.legacy)
+        arm.legacy->translation_effort = reference->legacy->translation_effort;
+    }
+    if (retval.tlsf_specified && retval.restriction_prepass)
+      for (bool unreal : {false, true}) {
+        const auto selected = restriction_prepass_arm (*retval.arms, unreal);
+        const auto reference = restriction_prepass_arm (reference_arms, unreal);
+        if (selected && (!reference || *selected != *reference))
+          error (EXIT_CODE_ERROR,
+                 "Error: --budget-slots would move the restriction prepass to another %s arm.\n",
+                 unreal ? "unreal" : "real");
+      }
+  }
 
-  if (retval.tlsf_specified && std::ranges::any_of (*retval.arms, [] (const auto& arm) {
-        return arm.kind == portfolio_arm_kind::legacy;
-      })) {
+  const bool selected_legacy =
+      std::ranges::contains (*retval.arms, portfolio_arm_kind::legacy, &portfolio_arm::kind);
+  if (retval.tlsf_specified && (selected_legacy || reference_legacy)) {
+    if (retval.budget_slots) {
+      const auto deadline = outer_deadline_ns ();
+      if (deadline && acacia::phase_clock (CLOCK_MONOTONIC) >= deadline)
+        error (EXIT_CODE_UNKNOWN, "{\"stage\":\"deadline\",\"status\":\"expired\"}\nUNKNOWN\n");
+    }
     acacia::phase_scope conversion_phase ("legacy_parent", "frontend_conversion");
     try {
       retval.objective = acacia::tlsf_frontend::parse (retval.tlsf_source);
@@ -1071,6 +1178,10 @@ arg_parse_result arg_parser (int argc, char** argv) {
       retval.inputs_specified = true;
       retval.outputs_specified = true;
     } catch (const std::exception& exception) {
+      // The reference would use different counts for construction and RSS.
+      if (reference_legacy)
+        error (EXIT_CODE_ERROR, "Error: --budget-slots requires default TLSF preparation: %s\n",
+               exception.what ());
       const bool has_native = std::ranges::any_of (*retval.arms, [] (const auto& arm) {
         return arm.kind != portfolio_arm_kind::legacy &&
                arm.kind != portfolio_arm_kind::obligation;

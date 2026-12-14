@@ -131,6 +131,9 @@ SAFE_IDENTITY_LITERALS: dict[tuple[str, str], str] = {
         'included header, test control, or diagnostic record',
     ('src/acacia-bonsai.cc', 'ACACIA_TEST_DELAY_AFTER_REAP'):
         'included header, test control, or diagnostic record',
+    ('src/phase_records.hh', 'ACACIA_TEST_BUDGET_RECORDS'): 'test-only budget diagnostics',
+    ('src/acacia-bonsai.cc', 'ACACIA_TEST_SERIAL_WORKERS'): 'test-only worker scheduling',
+    ('src/arg_parser.cc', 'ACACIA_TEST_DEFAULT_ARMS'): 'test-only default race configuration',
     ('src/acacia-bonsai.cc', 'native_param_lift_arm.hh'):
         'included header, test control, or diagnostic record',
     ('src/acacia-bonsai.cc', 'native_gr1_lift_arm.hh'):

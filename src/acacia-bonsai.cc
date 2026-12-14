@@ -23,7 +23,6 @@
 #include <algorithm>
 #include <cassert>
 #include <cerrno>
-#include <cmath>
 #include <csignal>
 #include <cstdio>
 #include <cstring>
@@ -298,19 +297,6 @@ namespace {
     if (clock_gettime (CLOCK_MONOTONIC, &now) != 0)
       return 0;
     return uint64_t (now.tv_sec) * 1000000000ULL + now.tv_nsec;
-  }
-
-  uint64_t outer_deadline_ns () {
-    const char* value = std::getenv ("ACACIA_OUTER_DEADLINE_MONOTONIC");
-    if (!value || !*value)
-      return 0;
-    char* end = nullptr;
-    errno = 0;
-    const long double seconds = std::strtold (value, &end);
-    if (errno || end == value || *end || !std::isfinite (seconds) || seconds <= 0 ||
-        seconds >= static_cast<long double> (UINT64_MAX) / 1000000000.0L)
-      error (EXIT_CODE_ERROR, "Error: invalid ACACIA_OUTER_DEADLINE_MONOTONIC.\n");
-    return std::max<uint64_t> (1, static_cast<uint64_t> (seconds * 1000000000.0L));
   }
 
 #if defined(ACACIA_PORTFOLIO_TEST_HOOKS) && !defined(NDEBUG)
@@ -605,16 +591,10 @@ namespace {
                 << " translation_effort=" << translation_effort_name (arm.legacy->translation_effort)
                 << " candidate_mode=" << acacia::candidate_mode_name (arg_values.candidate) << "\n"
                 << std::flush);
-    const auto restriction_arm = std::ranges::find_if (*arg_values.arms, [&] (const auto& other) {
-      return other.legacy &&
-             (arm.unreal ? other.unreal && other.legacy->unreal_x == UNREAL_X_FORMULA
-                         : !other.unreal);
-    });
     // shortcut: decision only; add output/counterstrategy decoding before enabling -s.
-    const bool restrictions =
-        arg_values.restriction_prepass && arg_values.tlsf_specified && !arg_values.synth_fname &&
-        restriction_arm != arg_values.arms->end () && &arm == &*restriction_arm &&
-        (!arm.unreal || arm.legacy->unreal_x == UNREAL_X_FORMULA);
+    const bool restrictions = arg_values.restriction_prepass && arg_values.tlsf_specified &&
+                              !arg_values.synth_fname &&
+                              &arm == restriction_prepass_arm (*arg_values.arms, arm.unreal);
     validate_ltl_partition (arg_values.objective.inputs, arg_values.objective.outputs);
     auto formula = arg_values.objective.formula;
     if (!arg_values.tlsf_specified) {
@@ -634,7 +614,7 @@ namespace {
                                                                   : arg_values.synth_fname,
         arg_values.objective.metadata, provider, arg_values.candidate, arg_values.equivariance,
         deadline_mono_ns, arg_values.tlsf_sha256, arg_values.weakening, eligibility_channel,
-        arg_values.arms->size (), restrictions, arg_values.aiger_mode);
+        arg_values.ordinary_budget_slots (), restrictions, arg_values.aiger_mode);
     if (res && g_synthesis)
       acacia::synthesis::await_selection (arm.unreal ? EXIT_CODE_UNREAL : EXIT_CODE_REAL);
     verb_do (1, vout << "returning " << res << "\n");
@@ -721,6 +701,13 @@ namespace {
         acacia::phase_finish (name, "child_startup", child_start);
       }
 #if defined(ACACIA_PORTFOLIO_TEST_HOOKS) && !defined(NDEBUG)
+      if (acacia::test_budget_records ()) {
+        if (arm.kind == portfolio_arm_kind::obligation)
+          acacia::legacy_count ("rss_share", g_helper_rss_share);
+        if (arm.kind == portfolio_arm_kind::parity || arm.kind == portfolio_arm_kind::symcount)
+          acacia::legacy_count ("rss_share", g_parity_rss_share);
+        acacia::legacy_count ("deadline_mono_ns", deadline_mono_ns);
+      }
       test_child_behavior (g_child_count, deadline_mono_ns);
 #endif
       if (!g_controller_paths.empty ()) {
@@ -776,6 +763,19 @@ namespace {
         acacia::worker_event (g_worker_records[g_child_count], "parent_terminal", "fork_failed",
                               -1, 0, "unavailable");
       sigprocmask (SIG_SETMASK, &old_mask, nullptr);
+#if defined(ACACIA_PORTFOLIO_TEST_HOOKS) && !defined(NDEBUG)
+      // Let budget probes finish through the real routes, including eligibility publication.
+      // Keep exits waitable so the ordinary supervisor still admits the helper and picks a winner.
+      if (pid > 0 && !g_synthesis && std::getenv ("ACACIA_TEST_SERIAL_WORKERS")) {
+        siginfo_t finished {};
+        while (!g_interrupted && monotonic_ns () < deadline_mono_ns &&
+               waitid (P_PID, pid, &finished, WEXITED | WNOHANG | WNOWAIT) == 0 &&
+               finished.si_pid == 0) {
+          timespec pause {0, 1000000};
+          nanosleep (&pause, nullptr);
+        }
+      }
+#endif
       if (pid > 0 && g_synthesis) {
         // Never suspend a child before it can be killed on parent death.
         auto& slot = g_synthesis[g_child_count - 1];
@@ -839,7 +839,8 @@ namespace {
           return arm.kind == portfolio_arm_kind::parity || arm.kind == portfolio_arm_kind::symcount;
         }))
       g_parity_rss_share = acacia::obligation::rss_share (
-          child_count + size_t (g_obligation != nullptr), arg_values.parity_memory_share);
+          arg_values.budget_slots.value_or (child_count + size_t (g_obligation != nullptr)),
+          arg_values.parity_memory_share);
     std::vector<int> worker_verdict;
     for (const auto& arm : *arg_values.arms) {
       if (arm.kind == portfolio_arm_kind::legacy && !arg_values.legacy_available)
@@ -862,8 +863,9 @@ namespace {
 
     const auto launch_helper = [&] (bool prepare) {
       g_helper_index = g_child_count;
-      g_helper_rss_share = acacia::obligation::rss_share (size_t (g_child_count) + 1,
-                                                          arg_values.obligation_memory_share);
+      g_helper_rss_share = acacia::obligation::rss_share (
+          arg_values.budget_slots.value_or (size_t (g_child_count) + 1),
+          arg_values.obligation_memory_share);
       g_obligation->start_ns = monotonic_ns ();
       const auto helper = portfolio_arm::native (false, portfolio_arm_kind::obligation, true);
       verb_do (1, vout << "Starting additional obligation worker\n" << std::flush);

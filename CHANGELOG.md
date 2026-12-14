@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Add `--budget-slots N` for decision ablations with the default worker count,
+  including any optional helper. Match main construction and RSS divisors with
+  a common solver deadline. Matched pairs require successful reference TLSF
+  preparation, worker setup and helper control. Setup diagnostics and worker
+  records identify pairs to exclude. Translation effort comes from the reference.
+  Preprocessing follows the selection. Moving an enabled restriction prepass to
+  another arm is an error. Help and usage errors gain three lines. GNU
+  `getopt_long` accepts unambiguous prefixes such as `--b`.
 - Build Spot formulas directly from the lowered TLSF syntax tree (#497).
 - Update the tlsf-tools pin to `942e058` (#498).
 - Update Spot to `7b83019e` on `next` to fix a wrong REALIZABLE verdict

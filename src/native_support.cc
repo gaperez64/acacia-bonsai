@@ -172,6 +172,7 @@ namespace acacia {
     budget.max_total_states = 10000;
     budget.max_total_edges = 150000;
     budget.max_rss_bytes = invocation_limit / std::max<size_t> (1, arm_count) / 2;
+    test_budget_metric ("construction_rss_bytes", budget.max_rss_bytes);
     return budget;
   }
 

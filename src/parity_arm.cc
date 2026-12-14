@@ -127,12 +127,14 @@ namespace acacia {
         budget.construction.deadline_mono_ns =
             deadline_mono_ns ? std::min (deadline, deadline_mono_ns) : deadline;
         config.deadline_mono_ns = budget.construction.deadline_mono_ns;
-        size_t workers = args.arms ? args.arms->size () : 1;
+        size_t workers = args.ordinary_budget_slots ();
         // Count shares the scoped RSS guard without consuming a construction share.
         if (args.arms && args.parity_memory_share == obligation::memory_share::headroom &&
             obligation::scope_memory ("memory.max"))
-          workers -= std::ranges::count (*args.arms, portfolio_arm_kind::symcount,
-                                        &portfolio_arm::kind);
+          workers -= args.budget_slots
+                         ? args.budget_count
+                         : std::ranges::count (*args.arms, portfolio_arm_kind::symcount,
+                                               &portfolio_arm::kind);
         const auto share = obligation::rss_share (workers);
         // Reserve 1/8 for solving; the worker RSS cap covers overlapping C/BDD/import storage.
         budget.construction.max_host_bytes = budget.import_bytes =
@@ -155,6 +157,8 @@ namespace acacia {
           legacy_count ("max_host_bytes", budget.construction.max_host_bytes);
           legacy_count ("max_import_bytes", budget.import_bytes);
           legacy_count ("max_bdd_nodes", budget.construction.bdd_nodes);
+          test_budget_metric ("construction_deadline_mono_ns",
+                              budget.construction.deadline_mono_ns);
           const auto construct = [&] {
             return tlsf_dpa::create (tlsf_ast_root (objective.ast.get ()), input.inputs,
                                      input.outputs, budget, status);

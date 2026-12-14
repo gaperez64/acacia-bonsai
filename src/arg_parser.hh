@@ -43,6 +43,16 @@ struct arg_parse_result {
     std::optional<std::vector<TRANSLATION_PREF_T>> real_strategies = std::nullopt;
     std::optional<std::vector<UNREAL_X_T>> unreal_strategies = std::nullopt;
     std::optional<std::vector<portfolio_arm>> arms = std::nullopt;
+    // The full reference race, including its optional helper, used for RSS shares.
+    std::optional<size_t> budget_slots;
+    bool budget_helper = false;  // Exempt from ordinary construction.
+    size_t budget_count = 0;     // Also exempt from OxiDD construction under scoped headroom.
+
+    // Legacy and native construction split across the ordinary slots.
+    size_t ordinary_budget_slots () const {
+      return budget_slots ? *budget_slots - budget_helper : arms ? arms->size () : 1;
+    }
+
     TRANSLATION_PREF_T primary_translation_pref = ACACIA_TRANSLATION_PREF;
     spot::postprocessor::optimization_level translation_effort = spot::postprocessor::High;
     // Compiling spot-guarded never changes the default; select it explicitly.
@@ -106,3 +116,5 @@ struct arg_parse_result {
 };
 
 arg_parse_result arg_parser (int argc, char** argv);
+// Returns zero when unset and exits 3 when malformed.
+uint64_t outer_deadline_ns ();
