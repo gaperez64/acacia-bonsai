@@ -13,6 +13,7 @@
 #include <ctime>
 #include <limits>
 #include <map>
+#include <optional>
 #include <set>
 #include <spot/tl/apcollect.hh>
 #include <spot/tl/print.hh>
@@ -31,7 +32,8 @@ namespace acacia::symcount {
     const auto header = initial.size ();
     words prefix (state.begin (), state.begin () + header);
     words local (state.begin () + header, state.end ());
-    auto p = alphabet.canonicalize (local, prefix[4], in);
+    auto p = alphabet.named ? encoded_alphabet::transport {}
+                            : alphabet.canonicalize (local, prefix[4], in);
     const auto v = find_vertex (prefix, local);
     if (v == absent)
       throw std::runtime_error ("raw state missing from the quotient");
@@ -47,6 +49,8 @@ namespace acacia::symcount {
 
   unsigned encoded_audit::untransport (unsigned word, encoded_alphabet::transport p,
                                       unsigned mask) const {
+    if (alphabet.named)
+      return word;
     const auto forward = p.coord;
     for (unsigned i = 0; i < forward.size (); ++i)
       p.coord[forward[i]] = i;
@@ -592,7 +596,7 @@ namespace acacia::symcount {
     }
 
     void check_lifted (const encoded_audit& a, const family_map& fm, bool audit_raw, bool guarded) {
-      if (a.system_wins) {
+      if (a.system_wins and not a.alphabet.named) {
         // The certificate checks substitution into the converted objective.
         // Project each conjunct onto the coordinates it observes. A single
         // observed client can be renamed to client zero under the checked action.
@@ -639,6 +643,14 @@ namespace acacia::symcount {
       r.encoded = encoded != nullptr;
       if (fm.n > UINT16_MAX)
         throw declined ("index count exceeds uint16_t");
+      std::optional<legacy_phase> attempt;
+      if (bound.record_game_size and phase_records_enabled ()) {
+        attempt.emplace ("symcount_attempt");
+        legacy_metric ("symcount_route", encoded ? "encoded" : "direct");
+        legacy_count ("symcount_family_size", fm.n);
+        legacy_count ("symcount_guarded", pass.guarded);
+      }
+      const auto measured_start = attempt ? phase_start () : phase_stamp {};
       const auto t0 = std::chrono::steady_clock::now ();
       builder b {fm, bound};
       b.ap_names.insert (inputs.begin (), inputs.end ());
@@ -956,8 +968,8 @@ namespace acacia::symcount {
       r.events = unsigned (b.events.size ());
       r.global_states = gstates;
 
-      // Explore the count game. A state is (global state, counts per local state);
-      // an environment vertex also carries the colour of the move into it.
+      // Key states by the global state and either counts or client tuples.
+      // An environment vertex also carries the colour of the move into it.
       const unsigned nls = r.local_states, bitmask = (1u << b.bits) - 1;
       using cell = std::tuple<unsigned, unsigned, unsigned>;  // state, letter, count
       const auto advance = [&] (unsigned g, std::span<const cell> cells) {
@@ -1018,10 +1030,10 @@ namespace acacia::symcount {
         return std::any_of (truth.begin () + first, truth.begin () + last + 1,
                             [] (auto v) { return v != 0; });
       };
-      // Charge the count-key copies in the state maps to the vertex budget (256-byte units).
-      const size_t max_vertices =
-          std::min<size_t> (UINT32_MAX / 2, bound.max_vertices) /
-          (1 + (size_t (nls) + (encoded ? 3 : 0)) / 16);
+      // Charge the key copies in the state maps to the vertex budget (256-byte units).
+      const unsigned local_key_size = bound.named ? fm.n : nls;
+      const size_t max_vertices = std::min<size_t> (UINT32_MAX / 2, bound.max_vertices) /
+                                  (1 + (size_t (local_key_size) + (encoded ? 3 : 0)) / 16);
       const size_t max_edges =
           std::min<size_t> (UINT32_MAX / 2, bound.max_edges) / (encoded ? 2 : 1);
       if (not max_vertices)
@@ -1035,7 +1047,7 @@ namespace acacia::symcount {
       const unsigned nli = 1u << li.size (), nlo = 1u << lo.size ();
       const unsigned ngi = 1u << gi.size (), ngo = 1u << go.size ();
       std::unordered_map<std::vector<uint32_t>, unsigned, vec_hash> env_index;
-      std::vector<std::vector<uint32_t>> env_key;  // per vertex: state, colour, counts
+      std::vector<std::vector<uint32_t>> env_key;  // per vertex: state, colour, local key
       std::vector<uint8_t> owner;                  // 1: system (Spot's controller)
       std::vector<unsigned> colour;                // of the edge into the vertex
       std::vector<std::vector<unsigned>> succ;
@@ -1070,9 +1082,13 @@ namespace acacia::symcount {
       const auto key_for = [&] (std::span<const unsigned> prefix,
                                  std::span<const unsigned> local) {
         std::vector<uint32_t> key (prefix.begin (), prefix.end ());
-        key.resize (header + nls);
-        for (auto ls : local)
-          ++key[header + ls];
+        if (bound.named)
+          key.insert (key.end (), local.begin (), local.end ());
+        else {
+          key.resize (header + nls);
+          for (auto ls : local)
+            ++key[header + ls];
+        }
         return key;
       };
       const auto read_letter = [&] (std::span<const unsigned> local, unsigned word) {
@@ -1154,8 +1170,11 @@ namespace acacia::symcount {
           work.pop_back ();
           const auto state = env_key[v];
           std::vector<unsigned> local;
-          for (unsigned ls = 0; ls < nls; ++ls)
-            local.insert (local.end (), state[header + ls], ls);
+          if (bound.named)
+            local.assign (state.begin () + header, state.end ());
+          else
+            for (unsigned ls = 0; ls < nls; ++ls)
+              local.insert (local.end (), state[header + ls], ls);
           size_t candidates = 0;
           encoded->moves (true, state[4], 0, local, poll, safe_weight, [&] (unsigned in) {
             if (++candidates > candidate_limit or owner.size () >= max_vertices)
@@ -1177,7 +1196,8 @@ namespace acacia::symcount {
               if (++output_candidates > candidate_limit)
                 throw declined ("output split limit");
               auto [next, moved, g, ev] = finish_round (state, local, word);
-              encoded->canonicalize (moved, next[4]);
+              if (not bound.named)
+                encoded->canonicalize (moved, next[4]);
               const auto w = env_vertex (key_for (next, moved));
               if (successors.insert (w).second) {
                 count_edges (1);
@@ -1195,8 +1215,9 @@ namespace acacia::symcount {
       } else {
         {
           std::vector<uint32_t> key {gaut->get_init_state_number (), 0};
-          key.resize (2 + nls, 0);
-          key[2 + (la.initial << b.bits)] = fm.n;
+          key.resize (2 + local_key_size, bound.named ? la.initial << b.bits : 0);
+          if (not bound.named)
+            key[2 + (la.initial << b.bits)] = fm.n;
           env_vertex (std::move (key));
         }
         std::unordered_map<std::vector<uint32_t>, std::vector<unsigned>, vec_hash> sys_of_state;
@@ -1210,24 +1231,27 @@ namespace acacia::symcount {
             continue;
           }
           std::vector<uint32_t> state = env_key[v];
-          state.erase (state.begin () + 1);  // drop the colour: (global, counts...)
+          state.erase (state.begin () + 1);  // system vertices do not depend on incoming colour
           if (auto known = sys_of_state.find (state); known != sys_of_state.end ()) {
             count_edges (known->second.size ());
             succ[v] = known->second;
             continue;
           }
           const unsigned s = state[0];
+          // In the named game every client occupies its own singleton cell, in order.
+          const auto count = [&] (unsigned k) { return bound.named ? 1u : state[1 + k]; };
+          const auto local_state = [&] (unsigned k) { return bound.named ? state[1 + k] : k; };
           std::vector<unsigned> occupied;
-          for (unsigned ls = 0; ls < nls; ++ls) {
+          for (unsigned k = 0; k < local_key_size; ++k) {
             poll ();
-            if (state[1 + ls])
-              occupied.push_back (ls);
+            if (count (k))
+              occupied.push_back (k);
           }
           // Environment: a global input and, per occupied local state, a split by local input.
           std::vector<std::vector<std::vector<uint16_t>>> in_splits (occupied.size ());
           size_t input_choices = ngi;
           for (unsigned k = 0; k < occupied.size (); ++k)
-            compositions (state[1 + occupied[k]], nli, in_splits[k], input_choices,
+            compositions (count (occupied[k]), nli, in_splits[k], input_choices,
                           std::min (max_vertices - owner.size (), max_edges - edges), bound);
           std::vector<unsigned> sys_vertices;
           std::vector<unsigned> pick (occupied.size (), 0);
@@ -1249,7 +1273,7 @@ namespace acacia::symcount {
               for (unsigned k = 0; k < occupied.size (); ++k)
                 for (unsigned x = 0; x < nli; ++x)
                   if (unsigned c = in_splits[k][pick[k]][x])
-                    cls.emplace_back (occupied[k], x, c);
+                    cls.emplace_back (local_state (occupied[k]), x, c);
               std::vector<std::vector<uint16_t>> output (cls.size (), std::vector<uint16_t> (nlo));
               std::set<unsigned> successors;
               std::vector<cell> cells;
@@ -1259,7 +1283,7 @@ namespace acacia::symcount {
                 if (++candidates > std::min (max_vertices, max_edges))
                   throw declined ("split limit");
                 const unsigned g = g_in | (g_out << gi.size ());
-                std::vector<uint32_t> counts (nls, 0);
+                std::vector<unsigned> counts (bound.named ? 0 : nls, 0);
                 cells.clear ();
                 for (unsigned k = 0; k < cls.size (); ++k) {
                   const auto [ls, x, total] = cls[k];
@@ -1268,11 +1292,13 @@ namespace acacia::symcount {
                       cells.emplace_back (ls, x | (y << li.size ()), c);
                 }
                 const auto [moved, ev] = advance (g, cells);
-                for (size_t k = 0; k < cells.size (); ++k)
-                  counts[moved[k]] += std::get<2> (cells[k]);
+                if (not bound.named)
+                  for (size_t k = 0; k < cells.size (); ++k)
+                    counts[moved[k]] += std::get<2> (cells[k]);
                 const auto [s2, col] = gstep[(size_t (s) * gl + g) * el + ev];
                 std::vector<uint32_t> key {s2, col};
-                key.insert (key.end (), counts.begin (), counts.end ());
+                const auto& local = bound.named ? moved : counts;
+                key.insert (key.end (), local.begin (), local.end ());
                 const unsigned w = env_vertex (std::move (key));
                 if (not successors.count (w)) {
                   count_edges (1);
@@ -1367,6 +1393,10 @@ namespace acacia::symcount {
       r.vertices = owner.size ();
       for (const auto& s : succ)
         r.edges += s.size ();
+      if (attempt) {
+        legacy_count ("symcount_vertices", r.vertices);
+        legacy_count ("symcount_edges", r.edges);
+      }
       r.build_seconds =
           std::chrono::duration<double> (std::chrono::steady_clock::now () - t0).count ();
 
@@ -1392,6 +1422,11 @@ namespace acacia::symcount {
       check_deadline (bound);
       r.solve_seconds =
           std::chrono::duration<double> (std::chrono::steady_clock::now () - t1).count ();
+      if (attempt) {
+        const auto end = phase_start ();
+        legacy_count ("symcount_build_solve_wall_ns", end.wall - measured_start.wall);
+        legacy_count ("symcount_build_solve_cpu_ns", end.cpu - measured_start.cpu);
+      }
       const auto t2 = std::chrono::steady_clock::now ();
       parity::arena_game checked (arena);
       const auto solution = checked.extract ();
@@ -1489,7 +1524,7 @@ namespace acacia::symcount {
         throw declined ("encoded alphabet width limit");
       if ((size_t {1} << raw_width) > bound.max_edges)
         throw declined ("raw alphabet limit");
-      const encoded_alphabet alphabet (cert);
+      const encoded_alphabet alphabet (cert, bound.named);
       family_map fm;
       fm.n = cert.moving;
       for (const auto& bus : cert.buses) {

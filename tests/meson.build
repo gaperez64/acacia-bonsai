@@ -76,6 +76,8 @@ test ('help-output',
 test ('symcount-verdicts', py,
       args : [files ('check-symcount.py'), symcount_exe],
       suite : ['unit', 'symcount'], depends : [symcount_exe, ab_exe], timeout : 120)
+test ('symcount-named', py, args : [files ('check-symcount-named.py'), ab_exe],
+      suite : ['unit', 'symcount', 'cli'], depends : [ab_exe], timeout : 60)
 
 if get_option ('acacia_tlsf_corpus_dir') != ''
   test ('symcount-obligation-width', py, args : [files ('check-symcount-obligation.py'), ab_exe],

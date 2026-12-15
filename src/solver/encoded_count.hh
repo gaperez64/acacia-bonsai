@@ -26,12 +26,15 @@ namespace acacia::symcount {
           std::vector<value> values;
       };
       const symmetry::encoded_certificate& cert;
+      const bool named;
       std::vector<bus> buses;
       std::vector<std::string> raw_names, inputs, outputs;
       std::vector<const symmetry::encoded_certificate::predicate*> now, future;
       unsigned input_width = 0, history_mask = 0;
 
-      explicit encoded_alphabet (const symmetry::encoded_certificate& c) : cert (c) {
+      explicit encoded_alphabet (const symmetry::encoded_certificate& c, bool named = false)
+        : cert (c),
+          named (named) {
         buses.resize (c.buses.size ());
         for (bool input : {true, false}) {
           auto& names = input ? inputs : outputs;
@@ -190,18 +193,21 @@ namespace acacia::symcount {
                   auto&& poll, auto&& safe_weight, auto&& emit, bool pin_first = false) const {
         const unsigned owner = owner_mask (input);
         unsigned scalars = owner;
-        std::vector<bool> marked (local.size (), false);
-        marked[0] = pin_first;
+        std::vector<bool> marked (named ? 0 : local.size (), false);
+        if (not named)
+          marked[0] = pin_first;
         auto mark = [&] (size_t b, unsigned word) {
           const auto i = buses[b].values[code (word, b)].coord;
           if (i != absent)
             marked[i] = true;
         };
         for (size_t b = 0; b < buses.size (); ++b) {
-          if (history != absent and (history_mask & mask (b)))
-            mark (b, history);
-          if (not input and cert.buses[b].is_input)
-            mark (b, prefix);
+          if (not named) {
+            if (history != absent and (history_mask & mask (b)))
+              mark (b, history);
+            if (not input and cert.buses[b].is_input)
+              mark (b, prefix);
+          }
           scalars &= ~mask (b);
         }
         auto visit = [&] (auto&& self, size_t b, unsigned word) -> void {
@@ -218,20 +224,25 @@ namespace acacia::symcount {
             self (self, b + 1, word);
             return;
           }
-          const auto previous = history != absent and (history_mask & mask (b))
-                                  ? code (history, b) : absent;
           const auto choose = [&] (unsigned x) {
             poll ();
             const auto [i, mode] = buses[b].values[x];
             if (not input and not safe_weight (b, unsigned (mode == 0)))
               return;
-            const bool fresh = i != absent and not marked[i];
+            const bool fresh = not named and i != absent and not marked[i];
             if (fresh)
               marked[i] = true;
             self (self, b + 1, put (word, b, x));
             if (fresh)
               marked[i] = false;
           };
+          if (named) {
+            for (unsigned x = 0; x < buses[b].radix; ++x)
+              choose (x);
+            return;
+          }
+          const auto previous =
+              history != absent and (history_mask & mask (b)) ? code (history, b) : absent;
           const auto& src = cert.buses[b];
           for (unsigned i = local.size (); i < src.codes.size (); ++i) {
             choose (src.codes[i]);

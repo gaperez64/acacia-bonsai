@@ -248,6 +248,33 @@ backward search. `unreal:formula:forward` proves unrealizability through a formu
 transformation and forward search. Compiled components determine available arms;
 see [configuration](configuration.md) and `--help`.
 
+`ACACIA_SYMCOUNT_MODE=named` is an experimental measurement switch for
+`--arms both:symcount:spot`. It keeps each client's monitor state and move
+in index order. Admission, monitors and the Spot parity solver are shared
+with the count quotient. To measure that quotient, use
+`ACACIA_SYMCOUNT_MODE=count`. With `ACACIA_PHASE_RECORDS` set, both settings
+emit `symcount_vertices` and `symcount_edges` stage metrics when the arena
+has been built. Their worker and stage IDs identify the attempt. The same
+stage records the direct or encoded route, family size, and guard pass.
+These metrics measure the reachable arena with intermediate turns, output
+pruning, coalesced duplicate successors, and sink collapse where applicable.
+Unset `ACACIA_SYMCOUNT_MODE` for the default count arm.
+
+`benchmarking/cav/count-vs-named.py` runs a frozen binary once per size and
+mode in an 8 GiB scope with swap disabled. It uses the TLSF tools command
+`tlsf2tlsf --param` to override the family parameter and writes TSV to standard
+output. Set `TLSF2TLSF` to the executable if it is outside `PATH`.
+Paired sizes and timings require the same decisive verdict on checked,
+directly indexed attempts with the same family size and guard pass. The wall
+and worker CPU intervals start at classification for that attempt and end
+when the shared Spot solve returns. The strategy check and any encoded replay
+still run before the verdict.
+
+```bash
+python3 benchmarking/cav/count-vs-named.py --binary "$build_dir/src/acacia-bonsai" \
+  --cap 10 --parameter n tests/fixtures/symcount/indexed-recurrence.tlsf 2 3
+```
+
 `--budget-slots N` uses the default decision race's divisors for main
 construction limits and process RSS shares. Select a subset of the default
 workers and set `N` to the full default count for the input mode, including any
