@@ -472,3 +472,33 @@ campaign's original partial/stopped status.
 
 The former decision table, including superseded policies, is archived in
 docs-20261122. Current solver policies are in [solver contracts](DATA-STRUCTURES.md).
+
+## CAV RQ5 panel
+
+```sh
+python3 benchmarking/cav/rq5.py panel full.tsv --phase-records-dir phases-full --forced forced.tsv
+python3 benchmarking/cav/rq5.py plan panel.tsv --preset otf_sparse_formula_parity --seed 215
+python3 benchmarking/cav/rq5.py plan panel.tsv --preset otf_sparse_formula_parity --seed 215 \
+  --after results-17.tsv
+```
+
+Give `panel` the raw headline coverage TSV. The optional forced file lists
+one instance and its reason per line, separated by a tab. Put the four
+DPA-budget examples and the archive's allocation and DPA-limit losses there.
+The panel lists those inputs first, then adds up to 20 hash-selected inputs per
+stratum. A forced input outside the headline has a blank stratum.
+
+`plan.tsv` gives the call order within each of three repetitions. With
+`ACACIA_PHASE_RECORDS` unset, split `runner_flags` as shell arguments and use
+them with the coverage runner, the preset's binary and a one-instance list.
+Use the treatment as `--solver-label` and name each call's results TSV with its
+`repetition` and `order_index`. After the 17 s plan completes, combine one raw
+row per call, retaining `instance`, `cap_s`, `result` and `solver_label` (or
+`treatment`). Add `repetition` and `order_index` from `plan.tsv` to each row so
+it can be joined to the original call. Each runner invocation starts at
+`run_index=0`.
+
+Pass the combined TSV to `--after`. It writes `plan-120.tsv` with three
+full-plain calls per input that had undecided results from both full treatments
+in all three 17 s repetitions. If an input without a 17 s full-treatment
+decision is missing observations, planning stops and reports the missing calls.
