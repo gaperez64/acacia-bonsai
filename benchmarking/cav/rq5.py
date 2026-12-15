@@ -1,17 +1,38 @@
-"""Measure 17 s worker coverage, worker RSS, cgroup peaks, and race CPU."""
+"""Select the RQ5 panel and plan its calls, or report archived race telemetry."""
 
-from collections import defaultdict
+import argparse
+from collections import Counter, defaultdict
 from decimal import Decimal
+from hashlib import sha256
 import json
 import math
+from pathlib import Path
+import random
+import shlex
 from statistics import median
+import sys
 from typing import NamedTuple
 
 from archive import (FINAL2, OUT, ROOT, SOLVED, parent_winner, phase_records, read, relative,
-                     source_hashes, worker_identity, worker_phase_drops, write)
+                     source_hashes, winner_identity, worker_identity, worker_phase_drops, write)
 from scope_memory import MEMORY_KEYS, memory_observation, memory_sidecar  # noqa: E402
 
 OUT = OUT / "rq5"
+PRESETS = ROOT / "config/acacia-presets.json"
+# Families from the archived winners.py rollup checked by rq2.py.
+WINNING_FAMILIES = {
+    "real:small:backward": "native",
+    "unreal:formula:spot-guarded-sparse": "native",
+    "both:parity:oxidd": "parity-oxidd",
+    "both:gr1-real-lift:oxidd": "gr1-lift",
+    "both:parity:spot": "spot",
+    "both:obligation:spot": "spot",
+    "both:symcount:spot": "symcount",
+}
+FULL_INSTRUMENTED = "full-instrumented"
+FULL_PLAIN = "full-plain"
+REPETITIONS = range(1, 4)
+PLAN_FIELDS = "repetition order_index instance treatment runner_flags"
 
 
 class Race(NamedTuple):
@@ -220,5 +241,127 @@ def main():
     source_hashes(OUT, sources)
 
 
+def selection_hash(instance):
+    return sha256(f"rq5-20261215:{instance}".encode()).hexdigest()
+
+
+def panel(args):
+    strata = {}
+    for row in read(args.headline):
+        instance = row["instance"]
+        if row["cap_s"] != "17" or instance in strata:
+            continue
+        stratum = "undecided"
+        if row["result"] in SOLVED:
+            records = phase_records(args.phase_records_dir, row, set())
+            winner = parent_winner(records)
+            history = records.worker_events().get(str(winner.get("worker_pid")), ())
+            arm = winner_identity(winner, history)
+            stratum = WINNING_FAMILIES.get(arm)
+            if stratum is None:
+                raise ValueError(f"{records.directory}: unknown winning arm {arm!r}")
+        strata[instance] = stratum
+
+    selected = {}
+    if args.forced:
+        for line in args.forced.read_text().splitlines():
+            if line.strip() and line != "instance\treason":
+                instance, _, reason = line.partition("\t")
+                selected.setdefault(instance, (strata.get(instance, ""), reason or "forced",
+                                               selection_hash(instance)))
+
+    counts = Counter()
+    for digest, instance in sorted((selection_hash(instance), instance) for instance in strata):
+        stratum = strata[instance]
+        if instance not in selected and counts[stratum] < 20:
+            selected[instance] = stratum, "sampled", digest
+            counts[stratum] += 1
+    write(args.output, "instance stratum reason selection_hash",
+          ((instance, *fields) for instance, fields in selected.items()))
+
+
+def plan_rows(instances, arms, args, cap):
+    common = ["--caps", str(cap), "--preset", args.preset]
+    for repetition in REPETITIONS:
+        treatments = [(FULL_PLAIN, ["--no-collect-rusage"])]
+        if cap == 17:
+            phase_dir = args.phase_records_dir / str(repetition)
+            treatments.insert(0, (FULL_INSTRUMENTED,
+                                  ["--collect-rusage", "--phase-records-dir", str(phase_dir)]))
+            treatments.extend((f"alone-{arm}", ["--no-collect-rusage", "--flags",
+                                                shlex.join(["--arms", arm])]) for arm in arms)
+        rng = random.Random(args.seed + repetition)
+        order = 0
+        for instance in instances:
+            shuffled = treatments.copy()
+            rng.shuffle(shuffled)
+            for treatment, flags in shuffled:
+                order += 1
+                yield repetition, order, instance, treatment, shlex.join(common + flags)
+
+
+def plan(args):
+    presets = json.loads(PRESETS.read_text())["presets"]
+    arms = presets.get(args.preset, {}).get("default_arms")
+    if not arms:
+        raise ValueError(f"{args.preset}: expected a preset with default_arms in {PRESETS}")
+    arms = arms.split(",")
+    instances = list(dict.fromkeys(row["instance"] for row in read(args.panel)))
+    if args.after:
+        full_treatments = (FULL_INSTRUMENTED, FULL_PLAIN)
+        expected = {(treatment, str(repetition))
+                    for treatment in full_treatments for repetition in REPETITIONS}
+        decided = set()
+        observed = defaultdict(set)
+        for row in read(args.after):
+            treatment = row.get("treatment") or row.get("solver_label")
+            result = row.get("result")
+            if row.get("cap_s") != "17" or treatment not in full_treatments or not result:
+                continue
+            instance = row["instance"]
+            if result in SOLVED:
+                decided.add(instance)
+            observed[instance].add((treatment, row.get("repetition")))
+        remaining = [instance for instance in instances if instance not in decided]
+        for instance in remaining:
+            missing = expected - observed[instance]
+            if missing:
+                calls = ", ".join(f"{treatment} repetition {rep}" for treatment, rep in sorted(missing))
+                raise ValueError(f"{args.after}: {instance} is missing 17 s observations for {calls}")
+        followup = args.output.with_name(f"{args.output.stem}-120.tsv")
+        write(followup, PLAN_FIELDS, plan_rows(remaining, arms, args, 120))
+    write(args.output, PLAN_FIELDS, plan_rows(instances, arms, args, 17))
+
+
+def cli(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    select = commands.add_parser("panel", help="select the panel from the 17 s headline rows")
+    select.add_argument("headline", type=Path)
+    select.add_argument("--phase-records-dir", required=True, type=Path)
+    select.add_argument("--forced", type=Path, help="instance and reason, separated by a tab")
+    select.add_argument("--output", type=Path, default=Path("panel.tsv"))
+    select.set_defaults(run=panel)
+
+    schedule = commands.add_parser("plan", help="write the randomized calls for the panel")
+    schedule.add_argument("panel", type=Path)
+    schedule.add_argument("--preset", required=True)
+    schedule.add_argument("--seed", required=True, type=int)
+    schedule.add_argument("--after", type=Path, help="17 s results TSV for the 120 s plan")
+    schedule.add_argument("--phase-records-dir", type=Path, default=Path("phases-rq5"))
+    schedule.add_argument("--output", type=Path, default=Path("plan.tsv"))
+    schedule.set_defaults(run=plan)
+
+    args = parser.parse_args(argv)
+    try:
+        args.run(args)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
+
+
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) == 1:
+        main()
+    else:
+        cli()
