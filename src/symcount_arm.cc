@@ -7,6 +7,8 @@
 #include "solver/symmetric_count.hh"
 #include "tlsf_frontend.hh"
 
+#include <cstdlib>
+#include <cstring>
 #include <optional>
 
 namespace acacia {
@@ -15,6 +17,10 @@ namespace acacia {
     validate_ltl_partition (objective.inputs, objective.outputs);
     symcount::limits bound;
     bound.deadline_mono_ns = deadline_mono_ns;
+    if (const char* mode = std::getenv ("ACACIA_SYMCOUNT_MODE")) {
+      bound.named = std::strcmp (mode, "named") == 0;
+      bound.record_game_size = bound.named || std::strcmp (mode, "count") == 0;
+    }
     // Size from the scope/address-space cap; the parent enforces RSS sharing with parity workers.
     const auto share = obligation::rss_share (1);
     bound.max_vertices = bound.max_edges = std::max<uint64_t> (1, share / 512);

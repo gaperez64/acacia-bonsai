@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Add experimental `ACACIA_SYMCOUNT_MODE=named` for measuring the named
+  client product with the count arm's monitors and Spot parity solver.
+  Explicit `count` and `named` modes record arena vertices and edges.
 - Add `--budget-slots N` for decision ablations with the default worker count,
   including any optional helper. Match main construction and RSS divisors with
   a common solver deadline. Matched pairs require successful reference TLSF

@@ -55,6 +55,7 @@ namespace acacia::symcount {
       size_t max_edges = size_t (1) << 24;
       size_t max_local_letters = 64;
       uint64_t deadline_mono_ns = 0;  // CLOCK_MONOTONIC, zero for none
+      bool named = false, record_game_size = false;
   };
 
   enum class verdict { realizable, unrealizable, declined };
