@@ -1,0 +1,42 @@
+name: Diagnose P4 closure-recurrence conflict
+on:
+  push:
+    branches: [diag/p4-closure-recurrence]
+permissions:
+  contents: read
+env:
+  CXX: g++-14
+  CARGO_BUILD_JOBS: '1'
+jobs:
+  diag:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: spot-2.16.3-at-a6e343b7
+            ref: a6e343b78298e20e551edde4ca672eaf74b0814a
+          - name: spot-2.17.2-at-master
+            ref: adb0119b
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with: {ref: '${{ matrix.ref }}', fetch-depth: 0, submodules: recursive}
+      - uses: actions/checkout@v7
+        with: {path: diagsrc, sparse-checkout: diag-p4}
+      - uses: ./.github/actions/setup-packages
+      - uses: ./.github/actions/setup-spot
+      - uses: hendrikmuhs/ccache-action@v1
+        with: {key: ci-fuzz, max-size: 500M}
+      - name: Build
+        run: |
+          first=$(python3 scripts/acacia-config.py list-group docker_default | head -n1)
+          read -r -a preset_args <<< "$(python3 scripts/acacia-config.py meson-args "$first")"
+          CC=gcc-14 CXX=g++-14 meson setup build-d --buildtype=debugoptimized \
+            -Db_lto=false "${preset_args[@]}"
+          meson compile -C build-d -j 1 acacia-bonsai
+      - name: Run arms
+        run: |
+          build-d/src/acacia-bonsai --version || true
+          bash diagsrc/diag-p4/run.sh build-d/src/acacia-bonsai diagsrc/diag-p4

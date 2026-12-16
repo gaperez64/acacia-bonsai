@@ -1,0 +1,4 @@
+INFO { TITLE: "m1-strict-moore-init-preset"; DESCRIPTION: "diag"; SEMANTICS: Strict,Moore; TARGET: Moore; }
+MAIN { INPUTS { i; } OUTPUTS { o; }
+INITIALLY { o; X o; } PRESET { i && o; }
+}

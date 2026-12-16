@@ -1,0 +1,4 @@
+INFO { TITLE: "m2-moore-init-preset"; DESCRIPTION: "diag"; SEMANTICS: Moore; TARGET: Moore; }
+MAIN { INPUTS { i; } OUTPUTS { o; }
+INITIALLY { o; } PRESET { i; }
+}

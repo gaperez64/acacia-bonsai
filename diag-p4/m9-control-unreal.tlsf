@@ -1,0 +1,4 @@
+INFO { TITLE: "m9"; DESCRIPTION: "diag"; SEMANTICS: Mealy; TARGET: Mealy; }
+MAIN { INPUTS { i; } OUTPUTS { o; }
+GUARANTEES { i; }
+}

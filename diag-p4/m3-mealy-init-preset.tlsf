@@ -1,0 +1,4 @@
+INFO { TITLE: "m3-mealy-init-preset"; DESCRIPTION: "diag"; SEMANTICS: Mealy; TARGET: Mealy; }
+MAIN { INPUTS { i; } OUTPUTS { o; }
+INITIALLY { o; } PRESET { i; }
+}
