@@ -24,7 +24,6 @@ runs:
         sudo apt update || echo "apt update reported errors; continuing with existing indices" >&2
         # zsh: self-benchmark.sh is a zsh script.
         # flex/bison: the native TLSF frontend's parser.
-        # Autoconf, Automake and Libtool bootstrap Spot from Git.
         sudo apt install -y zsh meson git g++-14 python-is-python3 \
                             ninja-build wget python3-pip pkg-config \
                             libffi-dev autoconf automake libtool libltdl-dev flex bison ccache \

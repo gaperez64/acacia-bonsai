@@ -1,17 +1,21 @@
 #!/bin/bash
 set -euo pipefail
 
-commit=7b83019e9859b8f5594390d43ec4f70fcee3d56c
+version=2.17.2
+sha256=56daf3f719202de1fdfe36404657ea51f5c5b535996e7f0c047682ab1849a123
 if [ "$1" = --commit ]; then
-    printf '%s\n' "$commit"
+    printf '%s\n' "$version"
     exit
 fi
 
-repo=$(mktemp -d)
-trap 'rm -rf "$repo"' EXIT
-git init -q --bare "$repo"
-git -C "$repo" fetch --depth=1 https://gitlab.lre.epita.fr/spot/spot.git "$commit"
-mkdir "$1"
-git -C "$repo" archive "$commit" | tar -x -C "$1"
-cd "$1"
-autoreconf -vfi
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+archive=$tmp/spot-$version.tar.gz
+curl -fsSL "https://www.lrde.epita.fr/dload/spot/spot-$version.tar.gz" -o "$archive"
+if command -v sha256sum >/dev/null; then
+    printf '%s  %s\n' "$sha256" "$archive" | sha256sum -c -
+else
+    printf '%s  %s\n' "$sha256" "$archive" | shasum -a 256 -c -
+fi
+mkdir -- "$1"
+tar -xzf "$archive" -C "$1" --strip-components=1
