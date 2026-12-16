@@ -1,6 +1,6 @@
 name: Set up Spot
 description: >
-  Install the pinned Spot commit into a cacheable prefix and register it for
+  Install the pinned Spot release into a cacheable prefix and register it for
   pkg-config, the linker and PATH.
 
 inputs:
@@ -40,12 +40,12 @@ runs:
         sudo mkdir -p "${{ inputs.prefix }}"
         sudo chown -R "$USER:$USER" "${{ inputs.prefix }}"
 
-    - name: Read the Spot commit
+    - name: Read the Spot version
       id: spot-source
       shell: bash
       run: |
-        commit=$(bash scripts/fetch-spot.sh --commit)
-        echo "commit=$commit" >> "$GITHUB_OUTPUT"
+        version=$(bash scripts/fetch-spot.sh --commit)
+        echo "version=$version" >> "$GITHUB_OUTPUT"
 
     - name: Restore the Spot cache
       id: spot-cache
@@ -55,7 +55,7 @@ runs:
         # The python and non-python builds must not share a key: one has
         # bindings the other lacks, and a shared key would silently skip the
         # rebuild when switching between them.
-        key: spot-${{ steps.spot-source.outputs.commit }}-${{ runner.os }}-${{ runner.arch }}-${{ inputs.cxx }}-maxacc64-py${{ inputs.python }}-v4
+        key: spot-${{ steps.spot-source.outputs.version }}-${{ runner.os }}-${{ runner.arch }}-${{ inputs.cxx }}-maxacc64-py${{ inputs.python }}-v4
 
     - name: Build and install Spot
       id: install-spot

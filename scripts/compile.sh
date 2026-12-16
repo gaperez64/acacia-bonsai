@@ -5,8 +5,8 @@ NPROC=$(nproc)
 
 # --- Compile and install Spot ---
 cd /opt/acacia-bonsai
-spot_commit=$(bash scripts/fetch-spot.sh --commit)
-spot_prefix=/opt/spot-install-$spot_commit
+spot_version=$(bash scripts/fetch-spot.sh --commit)
+spot_prefix=/opt/spot-install-$spot_version
 spot_pc=$spot_prefix/lib/pkgconfig
 if [[ -f "$spot_prefix/.installed" ]] &&
    PKG_CONFIG_PATH='' PKG_CONFIG_LIBDIR="$spot_pc" pkg-config --exists libspot libbddx; then
@@ -14,7 +14,7 @@ if [[ -f "$spot_prefix/.installed" ]] &&
 else
     echo "Compiling Spot (using $NPROC cores)..."
     (
-        cd "/opt/spot-$spot_commit"
+        cd "/opt/spot-$spot_version"
         ./configure --prefix="$spot_prefix" --disable-devel --enable-max-accsets=64 --disable-python
         make -j"$NPROC" DOC_SUBDIR=
         make DOC_SUBDIR= install

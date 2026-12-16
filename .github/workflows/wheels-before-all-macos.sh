@@ -32,7 +32,7 @@ cargo install cbindgen --version 0.29.4 --locked
 
 echo "== Building Spot =="
 workdir=$(mktemp -d)
-LIBTOOLIZE=glibtoolize bash "$repo/scripts/fetch-spot.sh" "$workdir/spot"
+bash "$repo/scripts/fetch-spot.sh" "$workdir/spot"
 cd "$workdir/spot"
 cmp cadical/LICENSE "$repo/LICENSE-CaDiCaL"
 

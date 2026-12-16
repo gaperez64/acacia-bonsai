@@ -8,8 +8,7 @@ solver that represents downsets as antichains, as described in the
 
 ## Build
 
-You need GCC with C++23/C23 support, Spot development headers from commit
-`7b83019e` on Spot's `next` branch, Meson 1.7+,
+You need GCC with C++23/C23 support, Spot 2.17.2 development headers, Meson 1.7+,
 Ninja, pkg-config, Zsh, Flex, Bison, Cargo with Rust 1.91+, and cbindgen 0.29.4.
 Building the bindings with Meson also requires SWIG and development headers for
 the Python interpreter Meson selects. The `acacia-boomslang` package requires
@@ -33,18 +32,9 @@ Set `ACACIA_BUILD_DIR` to change the directory. Spot must expose `libspot` and
 `libbddx` through pkg-config; adjust `PKG_CONFIG_PATH` for its prefix. On macOS,
 use Homebrew GCC for Spot and Acacia-Bonsai, setting `CC`/`CXX` before setup.
 
-Run `bash scripts/fetch-spot.sh /path/to/new/spot` to fetch and bootstrap Spot.
-Use `bash scripts/fetch-spot.sh --commit` to print the full pin. Building Spot
-from Git requires Autoconf, Automake, Libtool, Bison 3.3 or later and Flex 2.6
-or later. Linux packages the libltdl bootstrap sources separately from Libtool.
-Install `libltdl-dev` on Debian or Ubuntu and `libtool-ltdl-devel` on Fedora or
-AlmaLinux. On macOS, put Homebrew's Bison and Flex ahead of the system tools
-and use Homebrew's Libtool for bootstrap.
-
-```bash
-export PATH="$(brew --prefix bison)/bin:$(brew --prefix flex)/bin:$PATH"
-LIBTOOLIZE=glibtoolize bash scripts/fetch-spot.sh /path/to/new/spot
-```
+Run `bash scripts/fetch-spot.sh /path/to/new/spot` to download, verify and unpack
+the Spot release. Use `bash scripts/fetch-spot.sh --commit` to print the pinned
+version.
 
 Configure Spot with `--disable-devel --enable-max-accsets=64`. Pass
 `DOC_SUBDIR=` to both `make` and `make install` to skip the Emacs-based

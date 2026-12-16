@@ -26,9 +26,9 @@ ENV ACACIA_DEPENDENCY_ARGS="-Dabc=enabled -Dabc_path=/opt/abc"
 
 # Spot sources — NOT compiled; user compiles with -march=native
 COPY scripts/fetch-spot.sh /tmp/fetch-spot.sh
-RUN spot_commit=$(bash /tmp/fetch-spot.sh --commit) \
-    && bash /tmp/fetch-spot.sh "/opt/spot-$spot_commit" \
-    && install -Dm644 "/opt/spot-$spot_commit/cadical/LICENSE" /usr/share/doc/acacia-bonsai/LICENSE-CaDiCaL
+RUN spot_version=$(bash /tmp/fetch-spot.sh --commit) \
+    && bash /tmp/fetch-spot.sh "/opt/spot-$spot_version" \
+    && install -Dm644 "/opt/spot-$spot_version/cadical/LICENSE" /usr/share/doc/acacia-bonsai/LICENSE-CaDiCaL
 
 # acacia-bonsai sources (with submodules, via checkout in the workflow)
 WORKDIR /opt/acacia-bonsai
