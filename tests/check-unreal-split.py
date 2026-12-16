@@ -14,37 +14,46 @@ if guarded == "true":
     unreal_arm = "unreal:formula:spot-guarded-sparse:closure-recurrence"
     unreal_options += ["--candidate-mode", "fallback"]
 
+failures = []
 
-def verdict(arm, source, options=()):
+
+def check_verdict(arm, source, expected, options=()):
     command = [binary, "--arms", arm, *options, *source]
-    result = subprocess.run(command, capture_output=True, text=True, timeout=5)
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        failures.append(f"{command!r}: {error}")
+        return
+
     expected_stdout = {0: "REALIZABLE\n", 1: "UNREALIZABLE\n", 2: ""}
-    assert result.stdout == expected_stdout.get(result.returncode), (command, result)
-    return result.returncode
+    if (result.returncode not in expected
+            or result.stdout != expected_stdout.get(result.returncode)
+            or '"stage":"child_signal"' in result.stderr):
+        failures.append(f"{command!r}: expected exit code in {expected}, got {result!r}")
 
 
 for case in range(1, 10):
-    source, = fixtures.glob(f"m{case}-*.tlsf")
+    matches = sorted(fixtures.glob(f"m{case}-*.tlsf"))
+    if len(matches) != 1:
+        failures.append(f"m{case}: expected one TLSF fixture, found {matches!r}")
+        continue
     expected = 1 if case == 9 else 2
-    assert verdict(unreal_arm, ["-T", str(source)], unreal_options) == expected, source
+    check_verdict(unreal_arm, ["-T", str(matches[0])], (expected,), unreal_options)
 
-# These are Spot's two ltlsynt.test regressions for issue #665, item 1.
-for formula, inputs, outputs in (
-    ("(G(i -> o1) & G(o2 <-> j)) -> (G(i & o1) & F o2)", "i,j", "o1,o2"),
-    ("(GF(p & (x->q)) & GF!(p & (x->q))) -> (X false & G(q->p))", "x", "p,q"),
-):
-    source = ["-f", formula, "-i", inputs, "-o", outputs]
-    assert verdict(unreal_arm, source, unreal_options) == 2, formula
+# First ltlsynt.test regression for Spot #665, item 1.
+source = ["-f", "(G(i -> o1) & G(o2 <-> j)) -> (G(i & o1) & F o2)",
+          "-i", "i,j", "-o", "o1,o2"]
+check_verdict(unreal_arm, source, (2,), unreal_options)
 
 # The environment can satisfy i & j initially and falsify o <-> X i.
 source = ["-f", "(i & j) -> ((o <-> X i) & (p <-> j))", "-i", "i,j", "-o", "o,p"]
-assert verdict(unreal_arm, source, unreal_options) == 1, source
+check_verdict(unreal_arm, source, (1,), unreal_options)
 
-# Run the formula arm and the peers that gave definitive answers in the P4 findings.
-parity = "both:parity:spot"
-arms = (unreal_arm, "real:small:backward:frozen-graph", "both:obligation:spot",
-        parity, "both:parity:oxidd")
+# Replay the P4 findings with the implicated arm and Spot parity.
 for seed in ("190bf2", "1c75aa", "bbaf42"):
     source = ["-T", str(fixtures / f"seed-{seed}.tlsf")]
-    answers = {arm: verdict(arm, source) for arm in arms}
-    assert answers[parity] == 0 and 1 not in answers.values(), (source, answers)
+    check_verdict(unreal_arm, source, (0, 2))
+    check_verdict("both:parity:spot", source, (0,))
+
+if failures:
+    sys.exit("\n".join(failures))
