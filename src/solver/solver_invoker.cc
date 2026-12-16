@@ -1056,16 +1056,26 @@ namespace {
       result = runner (spot_formula);
     }
     else {
-      // Here's the real decomposition in terms of solving. If we found more than
-      // one formula, we're going to solve those instead.
-      // * If we're checking realizability, all of the subgames must be
-      //   realizable;
-      // * conversely, for unrealizability, I just need one of them to be declared
-      //   unrealizable to get a conclusive answer.
       if (not check_unreal.has_value ())
         result = std::ranges::all_of (forms.begin (), forms.end (), std::ref (runner));
-      else
-        result = std::ranges::any_of (forms.begin (), forms.end (), std::ref (runner));
+      else {
+        auto assumptions = spot_formula.is (spot::op::Implies) ? spot_formula[0] : nullptr;
+        bool output_assumptions = false;
+        if (assumptions)
+          assumptions.traverse ([&] (spot::formula f) {
+            if (f.is (spot::op::ap) && part.is_output (f))
+              output_assumptions = true;
+            return output_assumptions;
+          });
+
+        // Spot can drop antecedent conjuncts when splitting a root implication
+        // with output assumptions. Require the full antecedent in that case.
+        result = std::ranges::any_of (forms, [&] (const spot::formula& component) {
+          return (!output_assumptions ||
+                  (component.is (spot::op::Implies) && component[0] == assumptions)) &&
+                 runner (component);
+        });
+      }
       verb_do (3, vout << "Result of sub-calls to runner " << result << std::endl);
     }
 

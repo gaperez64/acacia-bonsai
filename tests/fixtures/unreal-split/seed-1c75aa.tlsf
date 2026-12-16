@@ -1,0 +1,15 @@
+INFO { TITLE: "fuzz"; DESCRIPTION: "generated"; SEMANTICS: Strict,Moore; TARGET: Moore;TAGS: "a", "b";}
+MAIN { INPUTS {i0;i1;i2;i3;} OUTPUTS {o0;o1;o2;o3;}
+INITIALLY{(o3);
+((MIN {1, 2} == 1));
+(X(o3));
+}
+PRESET{(((i0)&&(i0))&&((i0)&&(i0)));
+(((i0)&&(i0))&&(o3));
+(o3);
+}
+REQUIRE{(||[k IN {0, 1}](true));
+(true);
+(true);
+}
+}

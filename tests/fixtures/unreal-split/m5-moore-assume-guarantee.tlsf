@@ -1,0 +1,4 @@
+INFO { TITLE: "m5-moore-assume-guarantee"; DESCRIPTION: "diag"; SEMANTICS: Moore; TARGET: Moore; }
+MAIN { INPUTS { i; } OUTPUTS { o; }
+ASSUMPTIONS { o; } GUARANTEES { i; }
+}

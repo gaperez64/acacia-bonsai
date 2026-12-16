@@ -1,0 +1,4 @@
+INFO { TITLE: "m6-mealy-require-false"; DESCRIPTION: "diag"; SEMANTICS: Mealy; TARGET: Mealy; }
+MAIN { INPUTS { i; } OUTPUTS { o; }
+REQUIRE { o; } GUARANTEES { X X false; }
+}

@@ -1,0 +1,22 @@
+INFO { TITLE: "fuzz"; DESCRIPTION: "generated"; SEMANTICS: Mealy; TARGET: Mealy;}
+GLOBAL {PARAMETERS {n = 4;}DEFINITIONS {d0 = i0;}}
+MAIN { INPUTS {i0;i1;i2;i3;} OUTPUTS {ob[0..(n - 1)];}
+INITIALLY{((((((false)W(false))W((true)<->(i0)))W(((false)&&(false))||((false)W(false))))->((((false)W(false))W((false)W(false)))W(((i1)W(false))W((false)W(false)))))->(((((false)W(false))W((false)W(false)))W(((false)W(false))W((false)W(false))))->((((false)W(false))W((false)W(false)))W(((false)W(false))W((false)W(false))))));
+}
+PRESET{((((((false)W(false))W((false)W(false)))W(((false)W(false))W((false)W(true))))->(((false)&&((false)W(false)))<->(((false)W(false))W((false)W(false)))))->(((((false)W(false))W((false)W(false)))W(((false)W(false))W((false)W(false))))->((((false)W(false))W((false)W(false)))W(((false)W(false))W(X(false))))));
+}
+REQUIRE{(ob[3]);
+}
+INVARIANTS{(ob[3]);
+(ob[3]);
+(ob[3]);
+}
+ASSUMPTIONS{(ob[3]);
+(ob[3]);
+(ob[3]);
+}
+GUARANTEES{((((((false)W(false))W((false)W(false)))W(((false)W(false))W((false)W(false))))->((((false)W(false))W((false)W(false)))W(((false)W(false))W((false)W(false)))))->(((((false)W(false))W((false)W(false)))W(((false)W(false))W((false)W(false))))->(((true)W((true)R(true)))W(((true)R(true))R((true)R(true))))));
+(X(X((((true)R(true))R((true)R(true)))R(((true)R(true))R((true)R(true))))));
+(X(X((((false)W(false))W((false)W(false)))W(((false)W(false))W((false)W(false))))));
+}
+}

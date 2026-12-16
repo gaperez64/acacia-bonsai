@@ -1,0 +1,14 @@
+INFO { TITLE: "fuzz"; DESCRIPTION: "generated"; SEMANTICS: Strict,Moore; TARGET: Moore;}
+GLOBAL {PARAMETERS {n = 2;}DEFINITIONS {df(x) = !(x);}}
+MAIN { INPUTS {i0;i1;i2;i3;} OUTPUTS {ob[0..(n - 1)];}
+INITIALLY{((((((i2)||(i2))||((i2)||(i2)))||(((i2)||(i2))||((i2)||(i2))))||((((i2)||(i2))||((i2)||(i2)))||(((i2)||(i0))||((i0)<->(i1)))))||(((((false)W(false))W((false)W(false)))W(((i1)W(false))W((false)W(false))))&&((((false)W(false))W((false)W(false)))W(((i2)W(i2))W((i2)||(i2))))));
+(((ob[1])||(ob[1]))||(ob[1]));
+}
+PRESET{(ob[1]);
+(ob[1]);
+((((((i2)||(i2))||((i2)||(i2)))||(((i2)||(i2))||((i2)||(i2))))||((((i2)||(i2))||((i2)||(i2)))||(((i2)||(i2))||((i2)||(i2)))))||(((((i2)||(i2))||((i2)||(i2)))||(((i2)||(i2))||((i2)||(i2))))||((((i2)||(i2))||((i2)R(i2)))||(((i2)||(i2))||((i2)||(i2))))));
+}
+REQUIRE{((((((i2)||(i2))||((i0)||(true)))||((true)&&(true)))||(ob[0]))||(true));
+(true);
+}
+}
