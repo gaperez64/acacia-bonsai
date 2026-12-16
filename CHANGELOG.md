@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2.12.1 (2026-12-16)
+
 - Fix false `UNREALIZABLE` verdicts from formula decomposition with Spot
   2.17.2. An unrealizability arm skips split components whose antecedent may
   have lost assumptions when the specification's assumptions mention outputs.
