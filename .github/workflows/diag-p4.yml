@@ -13,10 +13,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: spot-2.16.3-at-a6e343b7
-            ref: a6e343b78298e20e551edde4ca672eaf74b0814a
           - name: spot-2.17.2-at-master
-            ref: adb0119b
+            ref: adb0119b0e88cf7c433bfb6068882d70fb4db2bc
     name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
