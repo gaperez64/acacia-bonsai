@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 2.12.0 (2026-12-16)
+
 - Add experimental `ACACIA_SYMCOUNT_MODE=named` for measuring the named
   client product with the count arm's monitors and Spot parity solver.
   Explicit `count` and `named` modes record arena vertices and edges.
