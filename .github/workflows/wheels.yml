@@ -46,7 +46,7 @@ jobs:
           submodules: recursive
 
       - name: Build wheels
-        uses: pypa/cibuildwheel@v4.3
+        uses: pypa/cibuildwheel@v4.4
         env:
           # pyproject.toml's backend passes the first docker_default preset as
           # meson-python setup-args, keeping the compiler profile portable.
