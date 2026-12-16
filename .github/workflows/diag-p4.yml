@@ -12,8 +12,6 @@ jobs:
         include:
           - name: spot-2.16.3
             ref: a6e343b78298e20e551edde4ca672eaf74b0814a
-          - name: spot-next-7b83019e
-            ref: 391bf6393972d8c93f1540a59d83c390847506ca
           - name: spot-2.17.2
             ref: adb0119b0e88cf7c433bfb6068882d70fb4db2bc
     name: ${{ matrix.name }}
@@ -29,10 +27,9 @@ jobs:
       - name: ltlsynt
         run: |
           ltlsynt --version | head -1
-          for f in '(o & X o) -> (o & G(i -> X i))' '(o & X o) -> (o & G(i <-> X i))' '(o & X o) -> (o & X(i & X !i))' 'G o -> (o & G F i)'; do
-            for opts in "--decompose=yes" "--decompose=no" "--decompose=yes --polarity=no" "--decompose=yes --polarity=no --simplify=no"; do
-              r=$(timeout 60 ltlsynt --ins=i --outs=o -f "$f" --realizability $opts 2>&1 | tr '\n' ' ')
+          for f in '(o & X o) -> (o & X(0))' '(o & X o) -> (o & G(i -> X i))' '(o & X o) -> (o & X(i & X !i))'; do
+            for opts in "--decompose=yes" "--decompose=yes --polarity=no --global-equivalence=no" "--decompose=no --polarity=no --global-equivalence=no"; do
+              r=$(timeout 60 ltlsynt --ins=i --outs=o -f "$f" --realizability $opts --verbose 2>&1 | grep -E 'subformulas|REALIZABLE|UNREALIZABLE|simplified|formula' | tr '\n' ' ')
               echo "LTLSYNT f=[$f] opts=[$opts] => $r"
             done
-            timeout 60 ltlsynt --ins=i --outs=o -f "$f" --realizability --decompose=yes --polarity=no --verbose 2>&1 | grep -i -E 'split|sub-?spec|decompos' | sed "s/^/VERB f=[$f] /"
           done
