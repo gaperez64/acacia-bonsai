@@ -1264,6 +1264,11 @@ test ('spot-672', py,
       args : [files ('check-spot-672.py'), ab_exe, files ('fixtures/spot-672.tlsf'),
               default_arms_opt],
       suite : ['unit', 'cli', 'parity'], timeout : 60, depends : [ab_exe])
+test ('unreal-split-soundness', py,
+      args : [files ('check-unreal-split.py'), ab_exe,
+              meson.current_source_dir () / 'fixtures/unreal-split',
+              get_option ('acacia_spot_guarded_backend').to_string ()],
+      suite : ['unit', 'cli', 'tlsf'], timeout : 60, depends : [ab_exe])
 test ('spot-literal-aps', py,
       args : [files ('check-spot-literal-aps.py'), ab_exe],
       suite : ['unit', 'cli'], timeout : 60, depends : [ab_exe])

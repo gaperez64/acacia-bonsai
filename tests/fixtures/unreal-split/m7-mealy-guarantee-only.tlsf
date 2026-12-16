@@ -1,0 +1,4 @@
+INFO { TITLE: "m7-mealy-guarantee-only"; DESCRIPTION: "diag"; SEMANTICS: Mealy; TARGET: Mealy; }
+MAIN { INPUTS { i; } OUTPUTS { o; }
+GUARANTEES { !o || i; }
+}

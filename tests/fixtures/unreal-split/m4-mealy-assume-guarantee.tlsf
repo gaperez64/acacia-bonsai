@@ -1,0 +1,4 @@
+INFO { TITLE: "m4-mealy-assume-guarantee"; DESCRIPTION: "diag"; SEMANTICS: Mealy; TARGET: Mealy; }
+MAIN { INPUTS { i; } OUTPUTS { o; }
+ASSUMPTIONS { o; } GUARANTEES { i; }
+}

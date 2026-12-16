@@ -1,0 +1,4 @@
+INFO { TITLE: "m8-mealy-assume-Go"; DESCRIPTION: "diag"; SEMANTICS: Mealy; TARGET: Mealy; }
+MAIN { INPUTS { i; } OUTPUTS { o; }
+ASSUMPTIONS { G o; } GUARANTEES { false; }
+}
