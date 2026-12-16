@@ -4,53 +4,34 @@ on:
     branches: [diag/p4-closure-recurrence]
 permissions:
   contents: read
-env:
-  CXX: g++-14
-  CARGO_BUILD_JOBS: '1'
 jobs:
-  diag:
+  ltlsynt:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: pre-pin-spot-2.16.3
+          - name: spot-2.16.3
             ref: a6e343b78298e20e551edde4ca672eaf74b0814a
-          - name: pin-next-7b83019e
-            ref: be2ef43226895b4d581e4177cf654bdedd09107f
-          - name: pre-510-next-7b83019e
+          - name: spot-next-7b83019e
             ref: 391bf6393972d8c93f1540a59d83c390847506ca
-          - name: master-spot-2.17.2
+          - name: spot-2.17.2
             ref: adb0119b0e88cf7c433bfb6068882d70fb4db2bc
     name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 60
+    env:
+      CXX: g++-14
     steps:
       - uses: actions/checkout@v7
-        with: {ref: '${{ matrix.ref }}', fetch-depth: 0, submodules: recursive}
-      - uses: actions/checkout@v7
-        with: {path: diagsrc, sparse-checkout: diag-p4}
+        with: {ref: '${{ matrix.ref }}', fetch-depth: 1}
       - uses: ./.github/actions/setup-packages
       - uses: ./.github/actions/setup-spot
-      - uses: hendrikmuhs/ccache-action@v1
-        with: {key: ci-fuzz, max-size: 500M}
-      - name: Build
+      - name: ltlsynt
         run: |
-          first=$(python3 scripts/acacia-config.py list-group docker_default | head -n1)
-          read -r -a preset_args <<< "$(python3 scripts/acacia-config.py meson-args "$first")"
-          CC=gcc-14 CXX=g++-14 meson setup build-d --buildtype=debugoptimized \
-            -Db_lto=false "${preset_args[@]}"
-          meson compile -C build-d -j 1 acacia-bonsai
-      - name: Run arms
-        run: |
-          build-d/src/acacia-bonsai --version || true
-          bash diagsrc/diag-p4/run.sh build-d/src/acacia-bonsai diagsrc/diag-p4
-          echo '--- verbose m1'
-          timeout 30 build-d/src/acacia-bonsai -v -v --arms unreal:formula:spot-guarded-sparse:closure-recurrence -T diagsrc/diag-p4/m1-strict-moore-init-preset.tlsf 2>&1 | head -150 | sed 's/^/VERB /' || true
-          echo '--- ltlsynt'
-          if command -v ltlsynt; then
-            ltlsynt --version | head -1
-            ltlsynt --help | grep -i -E 'moore|semantics' | sed 's/^/LSH /'
-            for extra in "" "--semantics=moore" "--moore"; do
-              timeout 30 ltlsynt --ins=i --outs=o -f '(o & X o) -> (i & o)' --realizability $extra 2>&1 | sed "s/^/LTLSYNT [$extra] /" || true
+          ltlsynt --version | head -1
+          for f in '(o & X o) -> (o & X(0))' '(o & X o) -> (o & X i)' '(o & X o) -> (i & o)' '(o & X o) -> ((X o -> o) & X(0))'; do
+            for opts in "--decompose=yes" "--decompose=no" "--decompose=yes --simplify=no --polarity=no --gequiv=no" "--decompose=yes --semantics=moore"; do
+              r=$(timeout 30 ltlsynt --ins=i --outs=o -f "$f" --realizability $opts 2>&1 | tr '\n' ' ')
+              echo "LTLSYNT f=[$f] opts=[$opts] => $r"
             done
-          fi
+          done
