@@ -738,17 +738,21 @@ def test_v1_reporting_requires_adjudication(monkeypatch, campaign, tmp_path, cap
     assert not read_export(tmp_path / "out-conflicts.tsv", "\t")
 
 
-def test_cav_spot_preflight_on_launch_and_resume(monkeypatch, campaign, tmp_path):
+@pytest.mark.parametrize("pin_name,backend_sha256", [
+    ("next@7b83019e", "3353007b0e50886c676c34cf6491a2abf44c1c135dd165ce7861fbf5ac454d3e"),
+    ("2.17.2", "2ae06039f330bf5de365648cbb64cc1dc2eb731db9f3877b24f8f4f376284b0e"),
+])
+def test_cav_spot_preflight_on_launch_and_resume(monkeypatch, campaign, tmp_path, pin_name, backend_sha256):
     backend = pathlib.Path(campaign.bin)
     front = tmp_path / "ltlsynt-T"
     front.write_text(backend.read_text())
     front.chmod(0o755)
     campaign.bin = str(front)
     monkeypatch.setenv("LTLSYNT", str(backend))
-    with pytest.raises(coverage.CoverageError, match="pinned native Spot"):
+    with pytest.raises(coverage.CoverageError, match="pinned Spot build"):
         coverage.run(campaign)
-    assert not pathlib.Path(campaign.output).exists()
-    monkeypatch.setattr(coverage, "NATIVE_LTLSYNT_SHA256", coverage.sha256_file(backend))
+    output = pathlib.Path(campaign.output)
+    assert not output.exists()
 
     def scoped(cmd, **kwargs):
         assert kwargs["scope_env"] == {"LTLSYNT": str(backend)}
@@ -756,12 +760,30 @@ def test_cav_spot_preflight_on_launch_and_resume(monkeypatch, campaign, tmp_path
         return coverage.RunResult("REALIZABLE\n", "", 0, 0.1, False, stdout_bytes=11)
 
     monkeypatch.setattr(coverage, "run_systemd_scope", scoped)
-    assert coverage.run(campaign) == 0
-    row, = coverage.load_output(pathlib.Path(campaign.output))
-    assert row["series_digest"] == coverage.load_runtime_manifest(pathlib.Path(campaign.output))["series_digest"]
-    campaign.resume = True
+    hash_file = coverage.sha256_file
+    active_backend_sha256 = backend_sha256
+    with monkeypatch.context() as patch:
+        patch.setattr(coverage, "sha256_file",
+                      lambda path: active_backend_sha256 if path == backend else hash_file(path))
+        assert coverage.run(campaign) == 0
+        row, = coverage.load_output(output)
+        manifest = coverage.load_runtime_manifest(output)
+        assert row["series_digest"] == manifest["series_digest"]
+        assert manifest["backend_sha256"] == backend_sha256
+        assert manifest["ltlsynt_pin"] == pin_name
+
+        campaign.resume = True
+        active_backend_sha256 = next(digest for digest in coverage.LTLSYNT_PINS if digest != backend_sha256)
+        with pytest.raises(coverage.CoverageError, match="resume series digest"):
+            coverage.run(campaign)
+
+        active_backend_sha256 = backend_sha256
+        patch.setitem(coverage.LTLSYNT_PINS, backend_sha256, f"{pin_name}-renamed")
+        with pytest.raises(coverage.CoverageError, match="resume series digest"):
+            coverage.run(campaign)
+
     backend.write_text("#!/bin/sh\nexit 0\n")
-    with pytest.raises(coverage.CoverageError, match="pinned native Spot"):
+    with pytest.raises(coverage.CoverageError, match="pinned Spot build"):
         coverage.run(campaign)
 
 
@@ -776,7 +798,7 @@ def test_cav_resume_rejects_stale_rows(monkeypatch, campaign, tmp_path, change):
     front.chmod(0o755)
     campaign.bin = str(front)
     monkeypatch.setenv("LTLSYNT", str(backend))
-    monkeypatch.setattr(coverage, "NATIVE_LTLSYNT_SHA256", coverage.sha256_file(backend))
+    monkeypatch.setitem(coverage.LTLSYNT_PINS, coverage.sha256_file(backend), "test")
     monkeypatch.setattr(coverage, "run_systemd_scope",
                         lambda *a, **kw: coverage.RunResult("REALIZABLE\n", "", 0, .1, False, stdout_bytes=11))
     assert coverage.run(campaign) == 0
@@ -886,7 +908,7 @@ def test_cav_spot_mixed_warning_preserves_failure(monkeypatch, campaign, stop, e
     campaign.bin = str(BENCHMARKING / "cav/ltlsynt-T")
     monkeypatch.setenv("LTLSYNT", str(backend))
     monkeypatch.setenv("PYTHONPATH", "other/benchmarking")
-    monkeypatch.setattr(coverage, "NATIVE_LTLSYNT_SHA256", coverage.sha256_file(backend))
+    monkeypatch.setitem(coverage.LTLSYNT_PINS, coverage.sha256_file(backend), "test")
 
     def scoped(cmd, **kwargs):
         assert "PYTHONPATH" not in kwargs["env"]
@@ -940,7 +962,7 @@ else:
 
 
 @pytest.mark.parametrize("fields", [
-    {"binary_sha256": coverage.NATIVE_LTLSYNT_SHA256, "tlsf_sha256": ""},
+    *({"binary_sha256": digest, "tlsf_sha256": ""} for digest in coverage.LTLSYNT_PINS),
     {"tlsf_sha256": "a" * 64, "stdout_bytes": "0"},
 ])
 def test_summarize_rejects_legacy_qualified_solve(saved_export, fields):

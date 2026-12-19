@@ -75,7 +75,10 @@ from benchlib import (
 )
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-NATIVE_LTLSYNT_SHA256 = "3353007b0e50886c676c34cf6491a2abf44c1c135dd165ce7861fbf5ac454d3e"
+LTLSYNT_PINS = {
+    "3353007b0e50886c676c34cf6491a2abf44c1c135dd165ce7861fbf5ac454d3e": "next@7b83019e",
+    "2ae06039f330bf5de365648cbb64cc1dc2eb731db9f3877b24f8f4f376284b0e": "2.17.2",
+}
 FROZEN_ACACIA1X_SHA256 = "75fabd3c081030512a0fa5348244aee7382144e0043eb1da2b581651edf84cd8"
 DECISIVE_RESULTS = {"REALIZABLE", "UNREALIZABLE"}
 NORMALIZED_RESULTS = {
@@ -427,8 +430,9 @@ def timestamp_utc() -> str:
 
 
 def requires_campaign_provenance(row):
+    digest = row.get("binary_sha256", "").lower()
     return (any(row.get(field) for field in (*CAMPAIGN_COLUMNS, *LEGACY_CAMPAIGN_COLUMNS))
-            or row.get("binary_sha256", "").lower() in (NATIVE_LTLSYNT_SHA256, FROZEN_ACACIA1X_SHA256))
+            or digest in LTLSYNT_PINS or digest == FROZEN_ACACIA1X_SHA256)
 
 
 def check_report_provenance(path, rows):
@@ -1147,9 +1151,13 @@ def series_snapshot(binary, targets, thermal):
          for name, path in commands.items()},
         source_hashes, thermal, sorted(inputs.items()),
     ]
-    digest = hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()
-    return dict(series_digest=digest, backend_sha256=backend_sha, inputs=inputs,
-                thermal_gate=thermal), backend, commands
+    manifest = dict(backend_sha256=backend_sha, inputs=inputs, thermal_gate=thermal)
+    ltlsynt_pin = LTLSYNT_PINS.get(backend_sha)
+    if ltlsynt_pin is not None:
+        evidence.append({"ltlsynt_pin": ltlsynt_pin})
+        manifest["ltlsynt_pin"] = ltlsynt_pin
+    manifest["series_digest"] = hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()
+    return manifest, backend, commands
 
 
 def finish_series(path, manifest, snapshot):
@@ -1247,7 +1255,7 @@ def collect(args: argparse.Namespace, series: ExitStack) -> int:
                        sensor=str(temperature_sensor))
     binary_sha256 = sha256_file(binary) if not cav_front else ""
     qualified = (cav_front or thermal is not None
-                 or binary_sha256 in (FROZEN_ACACIA1X_SHA256, NATIVE_LTLSYNT_SHA256)
+                 or binary_sha256 in LTLSYNT_PINS or binary_sha256 == FROZEN_ACACIA1X_SHA256
                  or getattr(args, "record_tlsf_sha256", False))
     manifest, runtime_env = {}, {}
     if qualified:
@@ -1258,13 +1266,13 @@ def collect(args: argparse.Namespace, series: ExitStack) -> int:
         binary_sha256 = manifest["backend_sha256"]
         if identity_binary is not None and identity_binary.resolve() != backend:
             raise CoverageError(f"--binary-identity differs from the campaign executable ({backend})")
-        if binary.name == "ltlsynt-T" and binary_sha256 != NATIVE_LTLSYNT_SHA256:
-            raise CoverageError(f"LTLSYNT must be the pinned native Spot 7b83019e build: {backend}")
+        if binary.name == "ltlsynt-T" and "ltlsynt_pin" not in manifest:
+            raise CoverageError(f"LTLSYNT must match a pinned Spot build: {backend}")
         if binary.name == "acacia1x-T" and binary_sha256 != FROZEN_ACACIA1X_SHA256:
             raise CoverageError(f"ACACIA1X must be the frozen TACAS'23 build: {backend}")
     elif identity_binary is not None:
         binary_sha256 = sha256_file(identity_binary)
-        if binary_sha256 in (FROZEN_ACACIA1X_SHA256, NATIVE_LTLSYNT_SHA256):
+        if binary_sha256 in LTLSYNT_PINS or binary_sha256 == FROZEN_ACACIA1X_SHA256:
             raise CoverageError("use the campaign front or the backend executable directly")
     provisional_v1 = binary_sha256 == FROZEN_ACACIA1X_SHA256
     result_tool = "acacia1x" if provisional_v1 else "acacia"
