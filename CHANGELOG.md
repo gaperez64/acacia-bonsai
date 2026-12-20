@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 2.12.2 (2026-12-20)
+
+- The simulation example (script and notebook) now raises its bound by
+  replaying the play prefix from the rebuilt game's initial state, instead of
+  copying the old rank vector, which can lose information once a counter has
+  saturated (#515). The solver is unchanged from 2.12.1.
+
 ## 2.12.1 (2026-12-16)
 
 - Fix false `UNREALIZABLE` verdicts from formula decomposition with Spot
