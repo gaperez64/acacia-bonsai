@@ -51,12 +51,12 @@ def label(true_aps, false_aps):
     return " & ".join(ts + fs) if ts or fs else "tt"
 
 
-def solve(game, k_max):
-    """Solve (or re-solve) with a given bound.  Returns GameResult."""
-    ab.preprocess_aut_standard(game, k_max=k_max)
-    ab.set_bool_thresh_no_bool_states(game, k_max=k_max)
+def solve(game, k):
+    """Solve at a fixed bound.  Returns GameResult."""
+    ab.preprocess_aut_standard(game, k_max=k)
+    ab.set_bool_thresh_no_bool_states(game, k_max=k)
     return ab.solve_acacia_safety_game(
-        game, k_max=k_max, k_min=min(2, k_max), k_inc=K_STEP)
+        game, k_max=k, k_min=k, k_inc=1)
 
 
 def classify_outputs(game, v, true_inputs, false_inputs, winreg, k_cap):
@@ -73,6 +73,23 @@ def classify_outputs(game, v, true_inputs, false_inputs, winreg, k_cap):
         else:
             losing.append((t_out, f_out, s))
     return winning, losing
+
+
+def replay_prefix(game, winreg, history):
+    """Replay the letters from the initial state, or return None on escape."""
+    v = ab.get_initial_state(game)
+    if not winreg.contains(v):
+        return None
+    aps = [*ab.get_input_aps(game), *ab.get_output_aps(game)]
+    k_cap = winreg.k()
+    for true_inputs, true_outputs in history:
+        true_aps = true_inputs + true_outputs
+        false_aps = [a for a in aps if a not in true_aps]
+        v = ab.successor(
+            game, v, ab.StringVector(true_aps), ab.StringVector(false_aps), k_cap)
+        if not winreg.contains(v):
+            return None
+    return v
 
 
 def pick_output(winning, losing, interactive):
@@ -111,8 +128,6 @@ def pick_output(winning, losing, interactive):
 # -------------------------- main loop --------------------------
 
 def main(interactive):
-    # Build the UCB once and reuse it across k bumps: the TWA/dict/APs are
-    # independent of k, only the solver call itself changes.
     game = ab.create_twa(SPEC, INPUTS, OUTPUTS)
     n = ab.num_states(game)
     print(f"Built UCB with {n} states "
@@ -130,6 +145,7 @@ def main(interactive):
     assert winreg.contains(v), "initial state is not in winning region — bug?"
     print(f"Solved at k={k}; winning region has {len(winreg)} maximal vectors.")
 
+    history = []
     steps_taken = 0
     while True:
         steps_taken += 1
@@ -156,7 +172,8 @@ def main(interactive):
         pick = pick_output(winning, losing, interactive)
         if pick is None:
             break
-        t_out, f_out, s = pick
+        t_out, _, s = pick
+        history.append((true_inputs, t_out))
 
         if winreg.contains(s):
             print(f"  -> successor {vec_to_list(s)} is winning, continuing.")
@@ -169,19 +186,15 @@ def main(interactive):
         while new_k + K_STEP <= MAX_K:
             new_k += K_STEP
             print(f"     re-solving with k={new_k} ...")
-            # Re-create the game because preprocess_aut_standard is
-            # idempotent but set_bool_thresh_* mutates the global threshold
-            # and rebuilding keeps things hygienic.
+            # Solve on a fresh game and replay from its initial vector:
+            # a rank capped at the old k has lost information.
             game2 = ab.create_twa(SPEC, INPUTS, OUTPUTS)
             result2 = solve(game2, new_k)
             if not result2.is_real():
                 continue
             winreg2 = result2.get_winning_region()
-            # Re-cast the successor vector against the fresh game: since the
-            # TWA is built deterministically from the same formula, the
-            # state numbering matches.
-            s_new = ab.make_vector(game2, ab.IntVector(vec_to_list(s)))
-            if winreg2.contains(s_new):
+            s_new = replay_prefix(game2, winreg2, history)
+            if s_new is not None:
                 print(f"     now in winreg(k={new_k}) (size {len(winreg2)}); "
                       f"switching.")
                 game, winreg, v, k = game2, winreg2, s_new, new_k

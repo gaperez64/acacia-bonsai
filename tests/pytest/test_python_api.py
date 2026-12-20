@@ -177,6 +177,93 @@ def test_winreg_k_returns_int():
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
+def test_example_simulate_replay_recovers_saturated_ranks():
+    script = runpy.run_path(str(REPO_ROOT / "python_examples" / "example_simulate.py"))
+    solve = script["solve"]
+    replay_prefix = script["replay_prefix"]
+
+    # Each !grant visits the accepting loop of the negated spec G !grant.
+    history = [([], [])] * 4
+    old_k = 2
+    old_game = ab.create_twa("G !grant", [], ["grant"])
+    ab.preprocess_aut_standard(old_game, old_k)
+    ab.set_bool_thresh_no_bool_states(old_game, old_k)
+    old = ab.get_initial_state(old_game)
+    for _ in history:
+        old = ab.successor(old_game, old, [], ["grant"], old_k)
+    old_values = list(old)
+    assert max(old_values) == old_k
+
+    fresh_game = ab.create_twa("G !grant", [], ["grant"])
+    result = solve(fresh_game, 3)
+    assert result.is_real()
+    winreg = result.get_winning_region()
+    copied = ab.make_vector(fresh_game, ab.IntVector(old_values))
+    assert winreg.contains(copied)
+    assert replay_prefix(fresh_game, winreg, history) is None
+    # A final grant leaves the loop, but cannot undo the earlier escape.
+    trace = history + [([], ["grant"])]
+    endpoint = ab.get_initial_state(fresh_game)
+    for _, true_outputs in trace:
+        false_outputs = [] if true_outputs else ["grant"]
+        endpoint = ab.successor(fresh_game, endpoint, true_outputs, false_outputs, 3)
+    assert winreg.contains(endpoint)
+    assert replay_prefix(fresh_game, winreg, trace) is None
+
+    fresh_game = ab.create_twa("G !grant", [], ["grant"])
+    result = solve(fresh_game, 5)
+    assert result.is_real()
+    replayed = replay_prefix(fresh_game, result.get_winning_region(), history)
+    assert replayed is not None
+    assert max(replayed) == len(history)
+
+
+def test_example_simulate_replays_after_bound_change(monkeypatch):
+    script = REPO_ROOT / "python_examples" / "example_simulate.py"
+    main = runpy.run_path(str(script))["main"]
+    simulator = main.__globals__
+    replay_prefix = simulator["replay_prefix"]
+    classify_outputs = simulator["classify_outputs"]
+    replays = []
+    turns = []
+    # Auto mode alternates !req, req, !req on these turns.
+    outputs = iter([[], ["grant"], []])
+
+    def pick_scripted_output(winning, losing, interactive):
+        true_outputs = next(outputs)
+        return next(choice for choice in winning + losing if choice[0] == true_outputs)
+
+    def record_replay(game, winreg, history):
+        assert winreg.k() == 5
+        assert history == [([], []), (["req"], ["grant"])]
+        replayed = replay_prefix(game, winreg, history)
+        assert replayed is not None
+        replays.append((game, replayed))
+        return replayed
+
+    def record_turn(game, v, true_inputs, false_inputs, winreg, k):
+        turns.append((game, v, k))
+        return classify_outputs(game, v, true_inputs, false_inputs, winreg, k)
+
+    monkeypatch.setitem(simulator, "SPEC", "G (req <-> grant)")
+    monkeypatch.setitem(simulator, "INPUTS", INPUTS)
+    monkeypatch.setitem(simulator, "OUTPUTS", OUTPUTS)
+    monkeypatch.setitem(simulator, "INITIAL_K", 2)
+    monkeypatch.setitem(simulator, "K_STEP", 3)
+    monkeypatch.setitem(simulator, "MAX_K", 5)
+    monkeypatch.setitem(simulator, "MAX_STEPS", 3)
+    monkeypatch.setitem(simulator, "pick_output", pick_scripted_output)
+    monkeypatch.setitem(simulator, "replay_prefix", record_replay)
+    monkeypatch.setitem(simulator, "classify_outputs", record_turn)
+
+    assert main(interactive=False) == 0
+    assert len(replays) == 1
+    replay_game, replayed = replays[0]
+    assert [k for _, _, k in turns] == [2, 2, 5]
+    assert turns[2][0] is replay_game
+    assert turns[2][1] is replayed
+
+
 def test_example_ucb_builder_runs(capsys):
     """Part of the #72 showcase that this CI promises to exercise."""
     sys.path.insert(0, str(REPO_ROOT / "python_examples"))
