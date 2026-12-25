@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+from contextlib import ExitStack, suppress
+import os
+from pathlib import Path
+import signal
+import sys
+from tempfile import TemporaryFile
+
+
+def kill_group(pid):
+    with suppress(ProcessLookupError):
+        os.killpg(pid, signal.SIGKILL)
+
+
+def main():
+    if len(sys.argv) != 3 or sys.argv[1] != "-T":
+        print(f"usage: {Path(sys.argv[0]).name} -T file.tlsf", file=sys.stderr)
+        return 2
+
+    running = {}
+    cancelled = False
+
+    def cancel(signum, frame):
+        nonlocal cancelled
+        cancelled = True
+        for pid in list(running):
+            kill_group(pid)
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, cancel)
+
+    fronts = {"ltlsynt": str(Path(__file__).with_name("ltlsynt-T")),
+              "semml": os.environ.get("SEMML_T")}
+    verdicts = (b"REALIZABLE", b"UNREALIZABLE")
+    files = ExitStack()
+    try:
+        for name, front in fronts.items():
+            if cancelled or not front:
+                continue
+            try:
+                output = files.enter_context(TemporaryFile())
+                actions = [(os.POSIX_SPAWN_DUP2, output.fileno(), 1),
+                           (os.POSIX_SPAWN_OPEN, 2, os.devnull, os.O_WRONLY, 0)]
+                pid = os.posix_spawn(front, [front, *sys.argv[1:]], os.environ,
+                                     setpgroup=0, file_actions=actions)
+            except OSError as error:
+                print(error, file=sys.stderr)
+                continue
+            running[pid] = name, output
+
+        while running and not cancelled:
+            pid, status = os.wait()
+            name, output = running.pop(pid)
+            kill_group(pid)
+            code = os.waitstatus_to_exitcode(status)
+            if code in (0, 1):
+                output.seek(0)
+                lines = output.read().splitlines()
+                if verdicts[code] in lines and verdicts[1 - code] not in lines:
+                    break
+        else:
+            return 2
+    finally:
+        for pid in running:
+            kill_group(pid)
+        for pid in running:
+            os.waitpid(pid, 0)
+        files.close()
+
+    if cancelled:
+        return 2
+    print(verdicts[code].decode())
+    print(f"race-winner: {name}", file=sys.stderr)
+    return code
+
+
+raise SystemExit(main())

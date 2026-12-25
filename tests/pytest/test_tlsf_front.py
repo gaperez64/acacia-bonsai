@@ -146,6 +146,92 @@ sys.exit({code})
     assert (run.returncode, run.stdout, run.stderr) == (2, verdict, first + rest + binary_diagnostic)
 
 
+@pytest.mark.parametrize("ltlsynt,semml,signum,expected", [
+    ("fast", "slow", None, (0, b"REALIZABLE\n", b"race-winner: ltlsynt\n")),
+    ("fail", "answer", None, (1, b"UNREALIZABLE\n", b"race-winner: semml\n")),
+    ("empty", "answer", None, (1, b"UNREALIZABLE\n", b"race-winner: semml\n")),
+    ("mismatch", "answer", None, (1, b"UNREALIZABLE\n", b"race-winner: semml\n")),
+    ("conflict", "answer", None, (1, b"UNREALIZABLE\n", b"race-winner: semml\n")),
+    ("killed", "answer", None, (1, b"UNREALIZABLE\n", b"race-winner: semml\n")),
+    ("fail", "fail", None, (2, b"", b"")),
+    ("slow", "slow", signal.SIGTERM, (2, b"", b"")),
+    ("slow", "slow", signal.SIGINT, (2, b"", b"")),
+])
+def test_peer_race(tmp_path, ltlsynt, semml, signum, expected):
+    source = tmp_path / "fixture.tlsf"
+    source.touch()
+    stubs = {
+        "slow": """
+child = os.fork()
+if child:
+    marker = Path(sys.argv[0] + ".pids")
+    marker.with_suffix(".tmp").write_text(f"{os.getpid()} {child}")
+    marker.with_suffix(".tmp").rename(marker)
+while True:
+    signal.pause()
+""",
+        "fast": """
+while not Path("semml.pids").exists():
+    time.sleep(0.01)
+print("REALIZABLE")
+""",
+        "fail": "print('UNKNOWN')\nsys.exit(2)",
+        "empty": "sys.exit(1)",
+        "mismatch": "print('REALIZABLE')\nsys.exit(1)",
+        "conflict": "print('REALIZABLE\\nUNREALIZABLE')\nsys.exit(1)",
+        "killed": "os.kill(os.getpid(), signal.SIGKILL)",
+        "answer": """
+while not Path("front.pid").exists() or not (pid := Path("front.pid").read_text()):
+    time.sleep(0.01)
+while Path("/proc", pid).exists():
+    time.sleep(0.01)
+print("extra output\\nUNREALIZABLE")
+sys.exit(1)
+""",
+    }
+    env = dict(os.environ)
+    for name, mode in [("LTLSYNT", ltlsynt), ("SEMML_T", semml)]:
+        path = tmp_path / ("solver" if name == "LTLSYNT" else "semml")
+        body = """
+import os, signal, sys, time
+from pathlib import Path
+"""
+        if name == "LTLSYNT":
+            body += 'Path("front.pid").write_text(str(os.getppid()))\n'
+        if mode != "empty":
+            body += """
+print("noise" * 20000, flush=True)
+print("noise" * 20000, file=sys.stderr)
+"""
+        env[name] = executable(path, body + stubs[mode])
+
+    command = [CAV / "peer-race-T", "-T", source]
+    with subprocess.Popen(command, env=env, cwd=tmp_path, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE) as process:
+        try:
+            if signum:
+                deadline = time.monotonic() + 5
+                while len(list(tmp_path.glob("*.pids"))) < 2:
+                    assert time.monotonic() < deadline
+                    time.sleep(0.01)
+                process.send_signal(signum)
+            stdout, stderr = process.communicate(timeout=1 if signum else 5)
+        finally:
+            if process.poll() is None:
+                process.terminate()
+        assert (process.returncode, stdout, stderr) == expected
+
+    markers = list(tmp_path.glob("*.pids"))
+    assert len(markers) == [ltlsynt, semml].count("slow")
+    for marker in markers:
+        for pid in marker.read_text().split():
+            path = Path("/proc", pid)
+            deadline = time.monotonic() + 2
+            while path.exists():
+                assert time.monotonic() < deadline, f"process {pid} survived"
+                time.sleep(0.01)
+
+
 @pytest.mark.parametrize("ap", ["TRUE", "req'"])
 def test_acacia_quotes_formula_atoms_without_changing_partition(tmp_path, ap):
     syfco = shutil.which("syfco")
